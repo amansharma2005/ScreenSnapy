@@ -1,0 +1,149 @@
+package com.screenshotorganiser.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+data class CategoryCount(val category: String, val count: Int)
+
+@Dao
+interface ScreenshotDao {
+    @Query("SELECT * FROM screenshots ORDER BY isPinned DESC, dateAddedSeconds DESC")
+    fun observeAll(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE isFavourite = 1 OR isPinned = 1 ORDER BY isPinned DESC, dateAddedSeconds DESC")
+    fun observeFavourites(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE category = :category ORDER BY isPinned DESC, dateAddedSeconds DESC")
+    fun observeByCategory(category: String): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT category, COUNT(*) AS count FROM screenshots GROUP BY category ORDER BY count DESC")
+    fun observeCategoryCounts(): Flow<List<CategoryCount>>
+
+    @Query("SELECT * FROM screenshots ORDER BY dateAddedSeconds DESC")
+    suspend fun getAllOnce(): List<ScreenshotEntity>
+
+    @Query("SELECT * FROM screenshots WHERE ocrDone = 0 ORDER BY dateAddedSeconds DESC")
+    suspend fun getPendingOcr(): List<ScreenshotEntity>
+
+    @Query("""
+        SELECT screenshots.* FROM screenshots
+        JOIN screenshots_fts ON screenshots.rowid = screenshots_fts.rowid
+        WHERE screenshots_fts MATCH :ftsQuery
+        ORDER BY screenshots.isPinned DESC, screenshots.dateAddedSeconds DESC
+    """)
+    suspend fun searchFts(ftsQuery: String): List<ScreenshotEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(items: List<ScreenshotEntity>)
+
+    @Query("""
+        UPDATE screenshots SET
+            ocrText = :ocrText,
+            ocrDone = 1,
+            category = CASE WHEN userCorrected = 1 THEN category ELSE :category END,
+            tags = CASE WHEN userCorrected = 1 AND tags != '' THEN tags ELSE :tags END,
+            description = :description,
+            extractedInfo = :extractedInfo,
+            sha256 = :sha256,
+            pHash = :pHash
+        WHERE uri = :uri
+    """)
+    suspend fun updateAnalysis(
+        uri: String,
+        ocrText: String,
+        category: String,
+        tags: String,
+        description: String,
+        extractedInfo: String,
+        sha256: String,
+        pHash: Long?
+    )
+
+    @Query("""
+        UPDATE screenshots SET
+            category = :category,
+            tags = :tags,
+            description = :description,
+            extractedInfo = :extractedInfo,
+            cloudEnriched = 1
+        WHERE uri = :uri
+    """)
+    suspend fun updateCloudEnrichment(
+        uri: String,
+        category: String,
+        tags: String,
+        description: String,
+        extractedInfo: String
+    )
+
+    @Query("UPDATE screenshots SET category = :category, userCorrected = 1 WHERE uri = :uri")
+    suspend fun updateCategoryManual(uri: String, category: String)
+
+    @Query("UPDATE screenshots SET tags = :tags, notes = :notes WHERE uri = :uri")
+    suspend fun updateTagsAndNotes(uri: String, tags: String, notes: String)
+
+    @Query("UPDATE screenshots SET isFavourite = :fav WHERE uri = :uri")
+    suspend fun setFavourite(uri: String, fav: Boolean)
+
+    @Query("UPDATE screenshots SET isPinned = :pinned WHERE uri = :uri")
+    suspend fun setPinned(uri: String, pinned: Boolean)
+
+    @Query("DELETE FROM screenshots WHERE uri IN (:uris)")
+    suspend fun deleteByUris(uris: List<String>)
+
+    @Query("DELETE FROM screenshots WHERE uri NOT IN (:existingUris)")
+    suspend fun pruneMissing(existingUris: List<String>)
+
+    @Query("SELECT COUNT(*) FROM screenshots")
+    suspend fun count(): Int
+}
+
+@Dao
+interface CollectionDao {
+    @Query("SELECT * FROM collections ORDER BY createdAt DESC")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun create(collection: CollectionEntity): Long
+
+    @Query("DELETE FROM collections WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addItem(ref: CollectionItemCrossRef)
+
+    @Query("DELETE FROM collection_items WHERE collectionId = :collectionId AND screenshotUri = :uri")
+    suspend fun removeItem(collectionId: Long, uri: String)
+
+    @Query("""
+        SELECT s.* FROM screenshots s
+        JOIN collection_items ci ON s.uri = ci.screenshotUri
+        WHERE ci.collectionId = :collectionId
+        ORDER BY s.isPinned DESC, s.dateAddedSeconds DESC
+    """)
+    fun observeScreenshotsInCollection(collectionId: Long): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT collectionId FROM collection_items WHERE screenshotUri = :uri")
+    suspend fun getCollectionIdsForScreenshot(uri: String): List<Long>
+
+    @Query("SELECT * FROM collection_items")
+    fun observeAllItems(): Flow<List<CollectionItemCrossRef>>
+}
+
+@Dao
+interface SearchHistoryDao {
+    @Query("SELECT * FROM search_history ORDER BY timestamp DESC LIMIT 10")
+    fun observeRecent(): Flow<List<SearchHistoryEntity>>
+
+    @Query("DELETE FROM search_history WHERE query = :query")
+    suspend fun deleteByQuery(query: String)
+
+    @Insert
+    suspend fun insert(entry: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearAll()
+}
