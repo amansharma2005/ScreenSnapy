@@ -34,6 +34,8 @@ import com.screenshotorganiser.ai.CloudAiClient
 import com.screenshotorganiser.ai.DuplicateDetector
 import com.screenshotorganiser.ai.ScoredScreenshot
 import com.screenshotorganiser.ai.ScreenshotIntelligence
+import com.screenshotorganiser.ai.VisualMatch
+import com.screenshotorganiser.ai.VisualSimilarityEngine
 import com.screenshotorganiser.data.*
 import com.screenshotorganiser.ui.*
 import com.screenshotorganiser.update.AppUpdater
@@ -173,10 +175,16 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicates by remember { mutableStateOf(false) }
     var showCreateCollection by remember { mutableStateOf(false) }
+    var similarTarget by remember { mutableStateOf<ScreenshotEntity?>(null) }
+    var similarMatches by remember { mutableStateOf<List<VisualMatch>>(emptyList()) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var prefsVersion by remember { mutableIntStateOf(0) }
 
-    val duplicateGroups = remember(screenshots) { DuplicateDetector.findDuplicateGroups(screenshots) }
+    val pHashThreshold = remember(prefsVersion) { prefs.pHashDuplicateThreshold }
+    val visualThreshold = remember(prefsVersion) { prefs.visualSimilarityThreshold }
+    val duplicateGroups = remember(screenshots, pHashThreshold) {
+        DuplicateDetector.findDuplicateGroups(screenshots, similarityThreshold = pHashThreshold)
+    }
 
     val collectionThumbnails = remember(allCollectionItems) {
         allCollectionItems.groupBy({ it.collectionId }, { it.screenshotUri })
@@ -408,6 +416,22 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                 memberCollectionIds = memberCollectionIds,
                 cloudEnabled = cloudEnabled,
                 onDismiss = { selectedScreenshotUri = null },
+                onFindSimilar = {
+                    val target = selectedScreenshot
+                    scope.launch {
+                        val candidates = withContext(Dispatchers.IO) {
+                            if (target.modelVersion.isNotBlank()) {
+                                dao.getCandidatesForVisualSimilarity(target.modelVersion, target.uri)
+                            } else emptyList()
+                        }
+                        similarMatches = VisualSimilarityEngine.findSimilar(
+                            target = target,
+                            candidates = candidates,
+                            minSimilarity = visualThreshold
+                        )
+                        similarTarget = target
+                    }
+                },
                 onToggleFavourite = { fav ->
                     scope.launch(Dispatchers.IO) { dao.setFavourite(selectedScreenshot.uri, fav) }
                 },
@@ -468,6 +492,16 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
             UpdateAvailableDialog(
                 update = availableUpdate!!,
                 onDismiss = { availableUpdate = null }
+            )
+        }
+
+        if (similarTarget != null) {
+            SimilarScreenshotsDialog(
+                source = similarTarget!!,
+                matches = similarMatches,
+                threshold = visualThreshold,
+                onSelect = { selectedScreenshotUri = it.uri },
+                onDismiss = { similarTarget = null }
             )
         }
 

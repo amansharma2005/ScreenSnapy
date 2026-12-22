@@ -1,0 +1,8 @@
+Model: MobileNetV4-Conv-S (penultimate 1280-dim feature extractor, INT8 quantized)
+File: mobilenetv4_conv_s_features_int8.onnx
+Upstream Source:
+  - Architecture & weights: Google Research MobileNetV4 / timm (timm/mobilenetv4_conv_small.e2400_r224_in1k)
+  - ONNX INT8 export: onnx-community/mobilenetv4_conv_small.e2400_r224_in1k (onnx/model_int8.onnx)
+  - Modification: Removed the final 1000-class ImageNet classifier head so the model outputs the penultimate 1280-dim global-average-pooled visual feature representation (/flatten/Flatten_output_0).
+License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+

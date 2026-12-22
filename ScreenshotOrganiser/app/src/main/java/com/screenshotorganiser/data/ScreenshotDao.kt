@@ -25,8 +25,11 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots ORDER BY dateAddedSeconds DESC")
     suspend fun getAllOnce(): List<ScreenshotEntity>
 
-    @Query("SELECT * FROM screenshots WHERE ocrDone = 0 ORDER BY dateAddedSeconds DESC")
-    suspend fun getPendingOcr(): List<ScreenshotEntity>
+    @Query("SELECT * FROM screenshots WHERE processingStatus != 'DONE' OR modelVersion != :targetModelVersion ORDER BY dateAddedSeconds DESC")
+    suspend fun getPendingAnalysis(targetModelVersion: String): List<ScreenshotEntity>
+
+    @Query("SELECT * FROM screenshots WHERE visualEmbedding IS NOT NULL AND modelVersion = :modelVersion AND uri != :excludeUri")
+    suspend fun getCandidatesForVisualSimilarity(modelVersion: String, excludeUri: String): List<ScreenshotEntity>
 
     @Query("""
         SELECT screenshots.* FROM screenshots
@@ -43,24 +46,40 @@ interface ScreenshotDao {
         UPDATE screenshots SET
             ocrText = :ocrText,
             ocrDone = 1,
+            processingStatus = 'DONE',
+            modelVersion = :modelVersion,
             category = CASE WHEN userCorrected = 1 THEN category ELSE :category END,
             tags = CASE WHEN userCorrected = 1 AND tags != '' THEN tags ELSE :tags END,
             description = :description,
             extractedInfo = :extractedInfo,
+            sourceApp = :sourceApp,
+            contentType = :contentType,
+            confidence = CASE WHEN userCorrected = 1 THEN 1.0 ELSE :confidence END,
+            needsReview = CASE WHEN userCorrected = 1 THEN 0 ELSE :needsReview END,
             sha256 = :sha256,
-            pHash = :pHash
+            pHash = :pHash,
+            visualEmbedding = :visualEmbedding
         WHERE uri = :uri
     """)
     suspend fun updateAnalysis(
         uri: String,
         ocrText: String,
+        modelVersion: String,
         category: String,
         tags: String,
         description: String,
         extractedInfo: String,
+        sourceApp: String,
+        contentType: String,
+        confidence: Float,
+        needsReview: Boolean,
         sha256: String,
-        pHash: Long?
+        pHash: Long?,
+        visualEmbedding: ByteArray?
     )
+
+    @Query("UPDATE screenshots SET processingStatus = 'FAILED' WHERE uri = :uri")
+    suspend fun markFailed(uri: String)
 
     @Query("""
         UPDATE screenshots SET
@@ -79,7 +98,7 @@ interface ScreenshotDao {
         extractedInfo: String
     )
 
-    @Query("UPDATE screenshots SET category = :category, userCorrected = 1 WHERE uri = :uri")
+    @Query("UPDATE screenshots SET category = :category, userCorrected = 1, needsReview = 0, confidence = 1.0 WHERE uri = :uri")
     suspend fun updateCategoryManual(uri: String, category: String)
 
     @Query("UPDATE screenshots SET tags = :tags, notes = :notes WHERE uri = :uri")

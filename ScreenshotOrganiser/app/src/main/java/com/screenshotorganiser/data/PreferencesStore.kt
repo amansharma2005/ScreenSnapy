@@ -3,7 +3,8 @@ package com.screenshotorganiser.data
 import android.content.Context
 
 class PreferencesStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("screenshot_organiser_prefs", Context.MODE_PRIVATE)
+    val appContext: Context = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("screenshot_organiser_prefs", Context.MODE_PRIVATE)
 
     var cloudAiEnabled: Boolean
         get() = prefs.getBoolean("cloud_ai_enabled", false)
@@ -25,5 +26,17 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString("github_repo", com.screenshotorganiser.BuildConfig.GITHUB_REPO)
             ?: com.screenshotorganiser.BuildConfig.GITHUB_REPO
         set(value) = prefs.edit().putString("github_repo", value.trim().removePrefix("https://github.com/").trim('/')).apply()
+
+    var visualSimilarityThreshold: Float
+        get() = prefs.getFloat("visual_similarity_threshold", 0.78f).coerceIn(0.50f, 0.98f)
+        set(value) = prefs.edit().putFloat("visual_similarity_threshold", value.coerceIn(0.50f, 0.98f)).apply()
+
+    var pHashDuplicateThreshold: Int
+        get() = prefs.getInt("phash_duplicate_threshold", 8).coerceIn(2, 16)
+        set(value) = prefs.edit().putInt("phash_duplicate_threshold", value.coerceIn(2, 16)).apply()
+
+    var indexingPaused: Boolean
+        get() = prefs.getBoolean("indexing_paused", false)
+        set(value) = prefs.edit().putBoolean("indexing_paused", value).apply()
 }
 

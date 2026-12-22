@@ -13,8 +13,7 @@ object DatabaseProvider {
                 AppDatabase::class.java,
                 "screenshot-organiser.db"
             )
-                // shortcut: destructive migration during early development; add explicit Migration(2, 3) before Play Store release.
-                .fallbackToDestructiveMigration()
+                .addMigrations(AppDatabase.MIGRATION_2_3)
                 .build()
                 .also { INSTANCE = it }
         }

@@ -1,0 +1,23 @@
+{
+  "model_version": "mobilenetv4_conv_s_features_int8_v1",
+  "file_name": "mobilenetv4_conv_s_features_int8.onnx",
+  "sha256": "f516afa4358cf1e657db138cc5c7bfb76b7985f940d7695bae2c941766ed4e16",
+  "size_bytes": 2682728,
+  "input_name": "pixel_values",
+  "output_name": "/flatten/Flatten_output_0",
+  "input_width": 224,
+  "input_height": 224,
+  "embedding_dim": 1280,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "source": "https://huggingface.co/onnx-community/mobilenetv4_conv_small.e2400_r224_in1k",
+  "license": "Apache-2.0"
+}

@@ -7,7 +7,11 @@ data class AnalysisResult(
     val category: String,
     val tags: String,
     val description: String,
-    val extractedInfo: String
+    val extractedInfo: String,
+    val sourceApp: String,
+    val contentType: String,
+    val confidence: Float,
+    val needsReview: Boolean
 )
 
 data class ScoredScreenshot(
@@ -16,6 +20,9 @@ data class ScoredScreenshot(
 )
 
 object ScreenshotIntelligence {
+    const val CONFIDENCE_REVIEW_THRESHOLD = 0.45f
+    private const val CONFIDENCE_UNCATEGORISED_THRESHOLD = 0.28f
+
     val ALL_CATEGORIES = listOf(
         "Education",
         "Programming",
@@ -31,27 +38,51 @@ object ScreenshotIntelligence {
         "Uncategorised"
     )
 
+    // Source application detection is strictly SEPARATE from primary category
+    private val sourceAppSignals: List<Pair<String, List<String>>> = listOf(
+        "Amazon" to listOf("amazon", "amzn", "prime delivery", "add to cart"),
+        "Flipkart" to listOf("flipkart", "f-assured", "supercoin"),
+        "Myntra" to listOf("myntra"),
+        "Instagram" to listOf("instagram", "reels", "instagr.am", "liked by", "view all comments"),
+        "WhatsApp" to listOf("whatsapp", "last seen", "end-to-end encrypted", "type a message"),
+        "GPay" to listOf("google pay", "gpay", "paid using google pay"),
+        "PhonePe" to listOf("phonepe"),
+        "Paytm" to listOf("paytm"),
+        "IRCTC" to listOf("irctc", "indian railways"),
+        "YouTube" to listOf("youtube", "subscribe", "subscribers"),
+        "LinkedIn" to listOf("linkedin", "1st", "2nd", "connections"),
+        "GitHub" to listOf("github", "pull request", "commits", "repository"),
+        "Gmail" to listOf("gmail", "inbox", "reply all"),
+        "Telegram" to listOf("telegram"),
+        "X / Twitter" to listOf("retweet", "repost", "twitter", "x.com"),
+        "Netflix" to listOf("netflix"),
+        "Spotify" to listOf("spotify")
+    )
+
+    // Subject/intent keywords (note: app names alone like "Instagram" do NOT force Social Media)
     private val categoryKeywords: Map<String, List<String>> = mapOf(
         "Payments" to listOf(
-            "upi", "paid", "payment", "transaction", "txn", "utr", "gpay", "phonepe", "paytm",
-            "bank", "debited", "credited", "receipt", "invoice", "rs.", "inr", "₹", "imps", "neft",
-            "payment successful", "transfer", "balance", "wallet", "bill paid"
+            "upi", "paid", "payment", "transaction", "txn", "utr", "debited", "credited",
+            "receipt", "invoice", "rs.", "inr", "₹", "imps", "neft", "payment successful",
+            "transfer", "balance", "wallet", "bill paid", "paid to"
         ),
         "Programming" to listOf(
             "python", "kotlin", "java", "javascript", "typescript", "traceback", "exception",
-            "error", "syntaxerror", "indentationerror", "nullpointer", "gradle", "git", "github",
-            "stackoverflow", "def ", "class ", "import ", "function", "compile", "debug", "sql",
-            "api", "json", "docker", "linux", "bash", "vscode", "android studio", "console"
+            "error", "syntaxerror", "indentationerror", "nullpointer", "gradle", "git", "def ",
+            "class ", "import ", "function", "compile", "debug", "sql", "api", "json",
+            "docker", "linux", "bash", "vscode", "android studio", "console", "algorithm"
         ),
         "Education" to listOf(
             "exam", "examination", "timetable", "syllabus", "assignment", "lecture", "notes",
             "university", "college", "semester", "gate", "marks", "grade", "chapter", "theorem",
-            "formula", "homework", "quiz", "course", "study", "tutorial", "question", "ncert"
+            "formula", "homework", "quiz", "course", "study", "tutorial", "question", "ncert",
+            "infographic", "cheat sheet", "learn", "explained", "roadmap", "concept", "lesson"
         ),
         "Shopping" to listOf(
-            "amazon", "flipkart", "myntra", "cart", "buy now", "add to cart", "discount", "off",
+            "cart", "buy now", "add to cart", "shop now", "discount", "% off", "off",
             "delivery", "order", "mrp", "price", "laptop", "phone", "specs", "processor", "ram",
-            "ssd", "wishlist", "rating", "reviews", "emi", "free delivery", "checkout", "deal"
+            "ssd", "wishlist", "rating", "reviews", "emi", "free delivery", "checkout", "deal",
+            "sale", "coupon", "limited offer", "product", "electronics", "sponsored"
         ),
         "Travel" to listOf(
             "pnr", "irctc", "train", "flight", "boarding", "ticket", "hotel", "booking", "check-in",
@@ -64,21 +95,20 @@ object ScreenshotIntelligence {
             "signature", "official", "transcript", "marksheet", "policy", "agreement", "resume"
         ),
         "Conversations" to listOf(
-            "whatsapp", "typed", "online", "last seen", "replied", "forwarded", "unread",
-            "chat", "message", "telegram", "gmail", "subject:", "from:", "to:", "sent", "delivered"
+            "typed", "online", "last seen", "replied", "forwarded", "unread",
+            "chat", "message", "subject:", "from:", "to:", "sent", "delivered"
         ),
         "Social Media" to listOf(
-            "instagram", "facebook", "twitter", "linkedin", "reels", "followers", "following",
-            "likes", "comments", "share", "retweet", "subscribe", "hashtag", "story", "post"
+            "followers", "following", "likes", "comments", "share", "retweet", "hashtag", "story", "reel"
         ),
         "Entertainment" to listOf(
-            "netflix", "spotify", "youtube", "imdb", "movie", "series", "episode", "trailer",
-            "album", "song", "playlist", "podcast", "watch", "season", "cinema", "bookmyshow"
+            "movie", "series", "episode", "trailer", "album", "song", "playlist", "podcast",
+            "watch", "season", "cinema", "bookmyshow", "imdb"
         ),
         "Work" to listOf(
             "meeting", "agenda", "zoom", "teams", "slack", "sprint", "deadline", "report",
             "client", "proposal", "presentation", "quarterly", "kpi", "revenue", "office",
-            "hr", "salary", "payroll", "standup", "roadmap", "project"
+            "hr", "salary", "payroll", "standup", "project"
         ),
         "Personal" to listOf(
             "reminder", "todo", "to-do", "checklist", "idea", "birthday", "grocery", "recipe",
@@ -107,36 +137,119 @@ object ScreenshotIntelligence {
     private val errorRegex = Regex("""\b([A-Za-z]+(?:Error|Exception))\b""")
     private val underPriceRegex = Regex("""(?:under|below|less than|<)\s*(?:₹|rs\.?|inr|\$)?\s*([\d,]+)""", RegexOption.IGNORE_CASE)
 
-    fun analyze(ocrText: String, displayName: String): AnalysisResult {
-        val combined = "$displayName\n$ocrText".lowercase()
-        val scores = mutableMapOf<String, Int>()
+    fun analyze(
+        ocrText: String,
+        displayName: String,
+        relativePath: String? = null,
+        visualSignals: VisualSignals? = null
+    ): AnalysisResult {
+        val combined = listOfNotNull(displayName, relativePath, ocrText).joinToString("\n").lowercase()
+        val sourceApp = detectSourceApp(combined)
+        val isAd = combined.contains("sponsored") || combined.contains("shop now") ||
+            combined.contains("limited offer") || combined.contains("promoted")
+
+        val scores = mutableMapOf<String, Float>()
         val matchedTags = linkedSetOf<String>()
 
         for ((category, keywords) in categoryKeywords) {
-            var score = 0
+            var score = 0f
             for (kw in keywords) {
                 if (combined.contains(kw)) {
-                    score += if (kw.length >= 6) 3 else 2
+                    score += if (kw.length >= 6) 3f else 2f
                     val cleanTag = kw.trim().replaceFirstChar { it.uppercase() }
                     if (cleanTag.length in 3..18 && cleanTag != "Rs." && cleanTag != "Def") {
                         matchedTags += cleanTag
                     }
                 }
             }
-            if (score > 0) scores[category] = score
+            if (score > 0f) scores[category] = score
         }
 
-        val bestCategory = scores.maxByOrNull { it.value }?.key ?: "Uncategorised"
-        val extracted = extractEntities(ocrText, bestCategory)
+        // Key rule: Social platform chrome alone should not override substantive content (Education, Shopping, Programming, etc.)
+        val substantiveBest = scores.filterKeys { it != "Social Media" }.maxByOrNull { it.value }
+        if (substantiveBest != null && substantiveBest.value >= 2f && scores.containsKey("Social Media")) {
+            scores["Social Media"] = (scores["Social Media"] ?: 0f) * 0.35f
+        }
+
+        // Visual signals provide gentle tie-breaking / confidence boost (never replace missing text with fake certainty)
+        if (visualSignals != null) {
+            if (visualSignals.darkPixelRatio > 0.55f && scores.containsKey("Programming")) {
+                scores["Programming"] = (scores["Programming"] ?: 0f) + 1.5f
+            }
+            if (visualSignals.brightBackgroundRatio > 0.55f && scores.containsKey("Documents")) {
+                scores["Documents"] = (scores["Documents"] ?: 0f) + 1.0f
+            }
+            if (visualSignals.colorfulPixelRatio > 0.30f && (scores.containsKey("Shopping") || isAd)) {
+                scores["Shopping"] = (scores["Shopping"] ?: 0f) + 1.0f
+            }
+        }
+
+        if (isAd && (amountRegex.containsMatchIn(ocrText) || combined.contains("off") || combined.contains("shop"))) {
+            scores["Shopping"] = (scores["Shopping"] ?: 0f) + 3.5f
+        }
+
+        val ranked = scores.entries.sortedByDescending { it.value }
+        val top = ranked.firstOrNull()
+        val second = ranked.getOrNull(1)
+
+        val confidence: Float = if (top == null) {
+            0.10f
+        } else {
+            val strength = (top.value / 10f).coerceIn(0f, 1f)
+            val margin = if (second == null) 1f else ((top.value - second.value) / top.value).coerceIn(0f, 1f)
+            (0.18f + 0.57f * strength + 0.25f * margin).coerceIn(0.10f, 0.99f)
+        }
+
+        val bestCategory = if (top == null || confidence < CONFIDENCE_UNCATEGORISED_THRESHOLD) {
+            "Uncategorised"
+        } else {
+            top.key
+        }
+        val needsReview = bestCategory == "Uncategorised" || confidence < CONFIDENCE_REVIEW_THRESHOLD
+
+        val contentType = detectContentType(bestCategory, sourceApp, combined, isAd)
+        if (sourceApp.isNotBlank()) matchedTags += sourceApp
         val tags = matchedTags.take(5).joinToString(", ")
-        val description = buildDescription(bestCategory, ocrText, displayName, extracted)
+        val extracted = extractEntities(ocrText, bestCategory)
+        val description = buildDescription(bestCategory, sourceApp, contentType, ocrText, displayName, extracted)
 
         return AnalysisResult(
             category = bestCategory,
             tags = tags,
             description = description,
-            extractedInfo = extracted
+            extractedInfo = extracted,
+            sourceApp = sourceApp,
+            contentType = contentType,
+            confidence = confidence,
+            needsReview = needsReview
         )
+    }
+
+    private fun detectSourceApp(combinedLower: String): String {
+        for ((app, signals) in sourceAppSignals) {
+            if (signals.any { combinedLower.contains(it) }) return app
+        }
+        return ""
+    }
+
+    private fun detectContentType(
+        category: String,
+        sourceApp: String,
+        combinedLower: String,
+        isAd: Boolean
+    ): String = when {
+        isAd -> "Advertisement"
+        category == "Shopping" -> if (combinedLower.contains("order") || combinedLower.contains("delivered")) "Order" else "Product Listing"
+        category == "Education" && sourceApp in setOf("Instagram", "LinkedIn", "X / Twitter", "YouTube") -> "Educational Post"
+        category == "Education" -> if (combinedLower.contains("timetable")) "Timetable" else "Study Notes"
+        category == "Payments" -> "Receipt"
+        category == "Programming" -> if (combinedLower.contains("error") || combinedLower.contains("exception")) "Error Trace" else "Code Snippet"
+        category == "Travel" -> if (combinedLower.contains("hotel")) "Hotel Booking" else "Ticket"
+        category == "Documents" -> if (combinedLower.contains("certificate")) "Certificate" else "Document"
+        category == "Conversations" -> "Chat"
+        category == "Social Media" -> "Social Post"
+        category == "Work" -> "Work Note"
+        else -> "General"
     }
 
     private fun extractEntities(ocrText: String, category: String): String {
@@ -156,26 +269,25 @@ object ScreenshotIntelligence {
 
     private fun buildDescription(
         category: String,
+        sourceApp: String,
+        contentType: String,
         ocrText: String,
         displayName: String,
         extracted: String
     ): String {
+        val origin = if (sourceApp.isNotBlank()) " from $sourceApp" else ""
         val firstLine = ocrText.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.length >= 6 }
-            ?.take(90)
+            ?.take(85)
 
         return when {
-            extracted.isNotEmpty() -> "$category screenshot ($extracted)."
-            firstLine != null -> "$category screenshot: \"$firstLine\""
-            else -> "$category screenshot ($displayName)."
+            extracted.isNotEmpty() -> "$contentType$origin ($extracted)."
+            firstLine != null -> "$contentType$origin: \"$firstLine\""
+            else -> "$category $contentType$origin ($displayName)."
         }
     }
 
-    /**
-     * Hybrid search: combines FTS keyword matches + pure-Kotlin semantic token/synonym cosine similarity
-     * + optional price-ceiling awareness (e.g., "laptop under ₹60,000").
-     */
     fun hybridSearch(
         query: String,
         allItems: List<ScreenshotEntity>,
@@ -193,6 +305,8 @@ object ScreenshotIntelligence {
             val docText = listOf(
                 item.displayName,
                 item.category,
+                item.sourceApp,
+                item.contentType,
                 item.tags,
                 item.description,
                 item.extractedInfo,
@@ -288,4 +402,3 @@ object ScreenshotIntelligence {
         "me", "all", "are", "was", "were", "saved", "screenshot", "screenshots", "last", "week"
     )
 }
-

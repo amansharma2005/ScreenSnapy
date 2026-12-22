@@ -1302,17 +1302,35 @@ fun StitchScreenshotCard(
             Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AsyncImage(
-                model = item.uri,
-                contentDescription = item.displayName,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(imageHeight.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(StitchColors.SurfaceContainerLow),
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter
-            )
+            Box {
+                AsyncImage(
+                    model = item.uri,
+                    contentDescription = item.displayName,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(imageHeight.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StitchColors.SurfaceContainerLow),
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter
+                )
+                if (item.needsReview && !item.userCorrected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = StitchColors.InverseSurface.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            "Review",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StitchColors.InverseOnSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()

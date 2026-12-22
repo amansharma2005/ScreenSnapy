@@ -31,13 +31,17 @@ import coil.compose.AsyncImage
 import com.screenshotorganiser.BuildConfig
 import com.screenshotorganiser.ai.CloudAiClient
 import com.screenshotorganiser.ai.DuplicateGroup
+import com.screenshotorganiser.ai.MobileNetV4Engine
+import com.screenshotorganiser.ai.ModelStatus
 import com.screenshotorganiser.ai.ScreenshotIntelligence
+import com.screenshotorganiser.ai.VisualMatch
 import com.screenshotorganiser.data.CollectionEntity
 import com.screenshotorganiser.data.PreferencesStore
 import com.screenshotorganiser.data.ScreenshotEntity
 import com.screenshotorganiser.update.AppUpdater
 import com.screenshotorganiser.update.UpdateInfo
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun ScreenshotDetailDialog(
@@ -46,6 +50,7 @@ fun ScreenshotDetailDialog(
     memberCollectionIds: List<Long>,
     cloudEnabled: Boolean,
     onDismiss: () -> Unit,
+    onFindSimilar: () -> Unit,
     onToggleFavourite: (Boolean) -> Unit,
     onTogglePin: (Boolean) -> Unit,
     onChangeCategory: (String) -> Unit,
@@ -158,6 +163,12 @@ fun ScreenshotDetailDialog(
                         }
                     )
                     AssistChip(
+                        onClick = onFindSimilar,
+                        shape = CircleShape,
+                        label = { Text("Find Similar") },
+                        leadingIcon = { Icon(Icons.Outlined.ImageSearch, null, modifier = Modifier.size(18.dp)) }
+                    )
+                    AssistChip(
                         onClick = { showCollectionPicker = !showCollectionPicker },
                         shape = CircleShape,
                         label = { Text("Collections (${memberCollectionIds.size})") },
@@ -233,12 +244,26 @@ fun ScreenshotDetailDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text("Category", style = MaterialTheme.typography.labelSmall, color = StitchColors.OnSurfaceVariant)
                                 Text(
                                     item.category + if (item.userCorrected) " (Edited)" else "",
                                     style = MaterialTheme.typography.titleSmall
                                 )
+                                val pct = (item.confidence * 100f).roundToInt()
+                                val metaParts = buildList {
+                                    if (item.sourceApp.isNotBlank()) add("Source: ${item.sourceApp}")
+                                    if (item.contentType.isNotBlank()) add(item.contentType)
+                                    if (item.confidence > 0f) add("$pct% confidence")
+                                    if (item.needsReview && !item.userCorrected) add("Needs review")
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        metaParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (item.needsReview && !item.userCorrected) StitchColors.Error else StitchColors.OnSurfaceVariant
+                                    )
+                                }
                             }
                             Box {
                                 OutlinedButton(
@@ -360,7 +385,11 @@ fun SettingsDialog(
     var serverUrl by remember { mutableStateOf(prefs.cloudServerUrl) }
     var hindiOcr by remember { mutableStateOf(prefs.hindiOcrEnabled) }
     var autoScan by remember { mutableStateOf(prefs.autoScanEnabled) }
+    var indexingPaused by remember { mutableStateOf(prefs.indexingPaused) }
+    var visualThreshold by remember { mutableFloatStateOf(prefs.visualSimilarityThreshold) }
+    var pHashThreshold by remember { mutableIntStateOf(prefs.pHashDuplicateThreshold) }
     var githubRepo by remember { mutableStateOf(prefs.githubRepo) }
+    var modelStatus by remember { mutableStateOf(MobileNetV4Engine.status) }
     var healthStatus by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
@@ -378,6 +407,78 @@ fun SettingsDialog(
                     "$indexedCount / $totalCount screenshots indexed • $duplicateGroupCount duplicate groups",
                     style = MaterialTheme.typography.bodySmall
                 )
+
+                // MobileNetV4 Model Status & Retry
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StitchColors.SurfaceContainerLow,
+                    border = StitchColors.GhostBorder,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("On-Device Vision (MobileNetV4-Conv-S)", style = MaterialTheme.typography.titleSmall)
+                        val statusLine = when (val s = modelStatus) {
+                            is ModelStatus.Ready -> "Ready • ${s.modelVersion} (${s.sha256Short}…)" +
+                                if (s.lastLatencyMs > 0) " • ${s.lastLatencyMs}ms" else ""
+                            is ModelStatus.Fallback -> "Fallback mode: ${s.reason}"
+                            ModelStatus.Uninitialized -> "Lazy (loads on first scan)"
+                        }
+                        Text(statusLine, style = StitchMonoStyle)
+                        if (modelStatus !is ModelStatus.Ready) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        modelStatus = MobileNetV4Engine.ensureInitialized(prefs.appContext, forceRetry = true)
+                                    }
+                                },
+                                shape = CircleShape,
+                                border = StitchColors.GhostBorder
+                            ) { Text("Verify & load model") }
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Pause AI indexing", style = MaterialTheme.typography.titleSmall)
+                        Text("Stop background OCR & vision processing", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = indexingPaused, onCheckedChange = {
+                        indexingPaused = it
+                        prefs.indexingPaused = it
+                        onPrefsChanged()
+                    })
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Visual similarity threshold: ${(visualThreshold * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = visualThreshold,
+                        onValueChange = {
+                            visualThreshold = it
+                            prefs.visualSimilarityThreshold = it
+                            onPrefsChanged()
+                        },
+                        valueRange = 0.55f..0.95f
+                    )
+                    Text(
+                        "pHash duplicate tolerance: $pHashThreshold bits",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = pHashThreshold.toFloat(),
+                        onValueChange = {
+                            pHashThreshold = it.roundToInt()
+                            prefs.pHashDuplicateThreshold = pHashThreshold
+                            onPrefsChanged()
+                        },
+                        valueRange = 2f..14f,
+                        steps = 11
+                    )
+                }
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -709,6 +810,100 @@ fun UpdateAvailableDialog(
             if (!downloading) {
                 TextButton(onClick = onDismiss) { Text("Later") }
             }
+        }
+    )
+}
+
+@Composable
+fun SimilarScreenshotsDialog(
+    source: ScreenshotEntity,
+    matches: List<VisualMatch>,
+    threshold: Float,
+    onSelect: (ScreenshotEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = StitchColors.SurfaceContainerLowest,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Visually Similar (${matches.size})", style = MaterialTheme.typography.headlineMedium) },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Model: ${source.modelVersion.ifBlank { "not indexed" }} • Threshold ≥ ${(threshold * 100).roundToInt()}%",
+                    style = StitchMonoStyle
+                )
+                if (matches.isEmpty()) {
+                    Text(
+                        "No visually similar screenshots found above ${(threshold * 100).roundToInt()}%. You can adjust the threshold in Settings.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    matches.forEach { match ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StitchColors.SurfaceContainerLow,
+                            border = StitchColors.GhostBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onSelect(match.item)
+                                }
+                        ) {
+                            Row(
+                                Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AsyncImage(
+                                    model = match.item.uri,
+                                    contentDescription = match.item.displayName,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        match.item.displayName.substringBeforeLast('.'),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        listOfNotNull(
+                                            match.item.category,
+                                            match.item.sourceApp.ifBlank { null }
+                                        ).joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = StitchColors.Primary
+                                ) {
+                                    Text(
+                                        "${(match.similarity * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StitchColors.OnPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss, shape = CircleShape) { Text("Close") }
         }
     )
 }

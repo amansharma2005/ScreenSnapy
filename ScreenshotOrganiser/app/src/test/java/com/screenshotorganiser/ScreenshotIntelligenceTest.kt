@@ -2,12 +2,65 @@ package com.screenshotorganiser
 
 import com.screenshotorganiser.ai.DuplicateDetector
 import com.screenshotorganiser.ai.ScreenshotIntelligence
+import com.screenshotorganiser.ai.VisualSimilarityEngine
 import com.screenshotorganiser.data.ScreenshotEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenshotIntelligenceTest {
+
+    @Test
+    fun separatesCategorySourceAppAndContentType() {
+        // Example 1: Amazon laptop product
+        val amazon = ScreenshotIntelligence.analyze(
+            "Amazon Prime Delivery ProBook Laptop 16GB RAM 512GB SSD Price ₹54,999 Add to Cart",
+            "Screenshot_amazon.png"
+        )
+        assertEquals("Shopping", amazon.category)
+        assertEquals("Amazon", amazon.sourceApp)
+        assertEquals("Product Listing", amazon.contentType)
+
+        // Example 2: Educational infographic on Instagram (must NOT be Social Media)
+        val eduIg = ScreenshotIntelligence.analyze(
+            "Instagram Liked by 1,240 View all comments Python Data Structures Cheat Sheet Study Notes Exam Concept Explained",
+            "Screenshot_ig_edu.png"
+        )
+        assertEquals("Education", eduIg.category)
+        assertEquals("Instagram", eduIg.sourceApp)
+        assertEquals("Educational Post", eduIg.contentType)
+
+        // Example 3: Shopping advertisement on Instagram (must NOT be Social Media)
+        val adIg = ScreenshotIntelligence.analyze(
+            "Instagram Sponsored Limited Offer 50% off Wireless Earbuds ₹1,299 Shop Now",
+            "Screenshot_ig_ad.png"
+        )
+        assertEquals("Shopping", adIg.category)
+        assertEquals("Instagram", adIg.sourceApp)
+        assertEquals("Advertisement", adIg.contentType)
+
+        // Example 4: Little or no text -> Uncategorised + needsReview
+        val empty = ScreenshotIntelligence.analyze("", "Screenshot_blank.png")
+        assertEquals("Uncategorised", empty.category)
+        assertTrue(empty.needsReview)
+    }
+
+    @Test
+    fun visualSimilarityRanksMatchesAndEnforcesModelVersion() {
+        val v1 = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(0.9f, 0.1f, 0.0f, 0.2f))
+        val vNear = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(0.88f, 0.14f, 0.01f, 0.19f))
+        val vFar = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(-0.2f, 0.1f, 0.95f, -0.1f))
+
+        val target = ScreenshotEntity("u1", "a.png", 1, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = v1)
+        val near = ScreenshotEntity("u2", "b.png", 2, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = vNear)
+        val far = ScreenshotEntity("u3", "c.png", 3, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = vFar)
+        val wrongVer = ScreenshotEntity("u4", "d.png", 4, null, 100, 100, modelVersion = "old_v0", visualEmbedding = v1)
+
+        val matches = VisualSimilarityEngine.findSimilar(target, listOf(target, near, far, wrongVer), minSimilarity = 0.75f)
+        assertEquals(1, matches.size)
+        assertEquals("u2", matches.first().item.uri)
+        assertTrue(matches.first().similarity > 0.95f)
+    }
 
     @Test
     fun classifiesPaymentAndExtractsEntities() {
