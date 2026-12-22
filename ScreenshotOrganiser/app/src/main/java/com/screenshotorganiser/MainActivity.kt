@@ -3,21 +3,29 @@ package com.screenshotorganiser
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,9 +38,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.screenshotorganiser.ai.CloudAiClient
@@ -46,6 +59,7 @@ import com.screenshotorganiser.ui.*
 import com.screenshotorganiser.update.AppUpdater
 import com.screenshotorganiser.update.UpdateInfo
 import com.screenshotorganiser.worker.ScreenshotIndexer
+import com.screenshotorganiser.worker.SyncProgressState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,47 +68,82 @@ class MainActivity : ComponentActivity() {
     private val imagePermission = if (Build.VERSION.SDK_INT >= 33)
         Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
 
-    private var pendingDeleteUris: List<String> = emptyList()
+    private var pendingTrashUris: List<String> = emptyList()
 
     private val permissionLauncher: ActivityResultLauncher<String> =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             setContent {
                 StitchTheme {
-                    if (granted) ScreenSnapyApp(::requestSafeDelete)
+                    val updateStatusBar: (Boolean) -> Unit = { darkBg ->
+                        WindowCompat.getInsetsController(window, window.decorView).apply {
+                            isAppearanceLightStatusBars = !darkBg
+                            isAppearanceLightNavigationBars = !darkBg
+                        }
+                    }
+                    if (granted) ScreenSnapyApp(::requestSafeTrash, updateStatusBar)
                     else PermissionScreen { permissionLauncher.launch(imagePermission) }
                 }
             }
         }
 
-    private val deleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
+    private val trashLauncher: ActivityResultLauncher<IntentSenderRequest> =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            if (result.resultCode == Activity.RESULT_OK && pendingDeleteUris.isNotEmpty()) {
-                val uris = pendingDeleteUris
+            if (result.resultCode == Activity.RESULT_OK && pendingTrashUris.isNotEmpty()) {
+                val uris = pendingTrashUris
                 lifecycleScope.launch(Dispatchers.IO) {
                     DatabaseProvider.get(this@MainActivity).screenshotDao().deleteByUris(uris)
                 }
-                Toast.makeText(this, "Deleted ${uris.size} screenshot${if (uris.size == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "Moved ${uris.size} image${if (uris.size == 1) "" else "s"} to Recycle Bin",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
-            pendingDeleteUris = emptyList()
+            pendingTrashUris = emptyList()
         }
 
-    private fun requestSafeDelete(uriStrings: List<String>) {
+    private fun requestSafeTrash(uriStrings: List<String>) {
         if (uriStrings.isEmpty()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            pendingDeleteUris = uriStrings
-            val pi = MediaStore.createDeleteRequest(contentResolver, uriStrings.map(Uri::parse))
-            deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            runCatching {
+                pendingTrashUris = uriStrings
+                // Moves directly into Android system Recycle Bin (synced with My Files / Photos / Gallery) — never permanent delete
+                val pi = MediaStore.createTrashRequest(contentResolver, uriStrings.map(Uri::parse), true)
+                trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            }.onFailure {
+                pendingTrashUris = emptyList()
+                Toast.makeText(this, "Could not move selected items to Recycle Bin", Toast.LENGTH_SHORT).show()
+            }
         } else {
-            Toast.makeText(this, "Delete requires Android 11+", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Moving to Recycle Bin requires Android 11+", Toast.LENGTH_SHORT).show()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         val granted = ContextCompat.checkSelfPermission(this, imagePermission) == PackageManager.PERMISSION_GRANTED
+        val willPlaySplash = granted && !SplashSessionState.hasPlayed
+        // Match dark splash background immediately on cold boot (zero white flash), then switch to light bars for Home
+        enableEdgeToEdge(
+            statusBarStyle = if (willPlaySplash) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = if (willPlaySplash) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
+        super.onCreate(savedInstanceState)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !willPlaySplash
+            isAppearanceLightNavigationBars = !willPlaySplash
+        }
+
         setContent {
             StitchTheme {
-                if (granted) ScreenSnapyApp(::requestSafeDelete)
+                val updateStatusBar: (Boolean) -> Unit = { darkBg ->
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !darkBg
+                        isAppearanceLightNavigationBars = !darkBg
+                    }
+                }
+                if (granted) ScreenSnapyApp(::requestSafeTrash, updateStatusBar)
                 else PermissionScreen { permissionLauncher.launch(imagePermission) }
             }
         }
@@ -103,7 +152,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun PermissionScreen(onAllow: () -> Unit) {
-    Surface(Modifier.fillMaxSize(), color = StitchColors.Surface) {
+    Surface(
+        Modifier
+            .fillMaxSize()
+            .background(StitchColors.Surface)
+            .systemBarsPadding(),
+        color = StitchColors.Surface
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -113,7 +168,7 @@ private fun PermissionScreen(onAllow: () -> Unit) {
         ) {
             Box(
                 Modifier
-                    .size(64.dp)
+                    .size(68.dp)
                     .clip(CircleShape)
                     .background(StitchColors.SurfaceContainerLowest),
                 contentAlignment = Alignment.Center
@@ -150,7 +205,10 @@ private enum class NavTab(val label: String) {
 }
 
 @Composable
-private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
+private fun ScreenSnapyApp(
+    onRequestSafeTrash: (List<String>) -> Unit,
+    onDarkSystemBarsChanged: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val db = remember { DatabaseProvider.get(context) }
     val dao = remember { db.screenshotDao() }
@@ -159,12 +217,21 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
     val prefs = remember { PreferencesStore(context) }
     val scope = rememberCoroutineScope()
 
+    var showSplash by remember { mutableStateOf(!SplashSessionState.hasPlayed) }
+    var headerAnchor by remember { mutableStateOf(HeaderAnchor()) }
+
     val screenshots by dao.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val snapCleanQueue by dao.observeSnapCleanQueue().collectAsStateWithLifecycle(initialValue = emptyList())
+    val pendingDeletion by dao.observePendingDeletion().collectAsStateWithLifecycle(initialValue = emptyList())
+    val queuedCloudCount by dao.observeQueuedCloudCount().collectAsStateWithLifecycle(initialValue = 0)
     val favourites by dao.observeFavourites().collectAsStateWithLifecycle(initialValue = emptyList())
     val categoryCounts by dao.observeCategoryCounts().collectAsStateWithLifecycle(initialValue = emptyList())
     val collections by colDao.observeCollections().collectAsStateWithLifecycle(initialValue = emptyList())
     val allCollectionItems by colDao.observeAllItems().collectAsStateWithLifecycle(initialValue = emptyList())
     val searchHistory by historyDao.observeRecent().collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var snapCleanUndoStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showPendingDeletion by remember { mutableStateOf(false) }
 
     var activeTab by remember { mutableStateOf(NavTab.Home) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
@@ -176,8 +243,18 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<ScoredScreenshot>>(emptyList()) }
 
-    var isScanning by remember { mutableStateOf(false) }
-    var scanMessage by remember { mutableStateOf("Ready") }
+    var prefsVersion by remember { mutableIntStateOf(0) }
+    val liveSyncState by ScreenshotIndexer.progress.collectAsStateWithLifecycle()
+    val syncState = remember(liveSyncState, prefsVersion) {
+        if (liveSyncState.isRunning || liveSyncState.isQuotaPaused) {
+            liveSyncState
+        } else {
+            val cooldown = prefs.cloudCooldownUntilMillis
+            if (cooldown > System.currentTimeMillis()) {
+                liveSyncState.copy(isQuotaPaused = true, resumeAtMillis = cooldown)
+            } else liveSyncState
+        }
+    }
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicates by remember { mutableStateOf(false) }
     var showCreateCollection by remember { mutableStateOf(false) }
@@ -185,15 +262,17 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
     var pendingDeleteScreenshot by remember { mutableStateOf<ScreenshotEntity?>(null) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionEntity?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
-    var prefsVersion by remember { mutableIntStateOf(0) }
 
     val pHashThreshold = remember(prefsVersion) { prefs.pHashDuplicateThreshold }
-    val visualThreshold = remember(prefsVersion) { prefs.visualSimilarityThreshold }
     val cloudEnabled = remember(prefsVersion) { prefs.cloudAiEnabled }
-    val cloudUrl = remember(prefsVersion) { prefs.cloudServerUrl }
+    val geminiApiKey = remember(prefsVersion) { prefs.geminiApiKey }
+    val geminiModel = remember(prefsVersion) { prefs.geminiModel }
 
     val duplicateGroups = remember(screenshots, pHashThreshold) {
         DuplicateDetector.findDuplicateGroups(screenshots, similarityThreshold = pHashThreshold)
+    }
+    val duplicateUris = remember(duplicateGroups) {
+        duplicateGroups.flatMapTo(HashSet()) { grp -> grp.items.map { it.uri } }
     }
 
     val collectionThumbnails = remember(allCollectionItems) {
@@ -208,13 +287,8 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
             ?: kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    fun runScan() {
-        if (isScanning) return
-        scope.launch {
-            isScanning = true
-            ScreenshotIndexer.scanAndIndex(context) { status -> scanMessage = status }
-            isScanning = false
-        }
+    fun runScan(ignoreCooldown: Boolean = false) {
+        ScreenshotIndexer.triggerScanAsync(context, ignoreCooldown = ignoreCooldown)
     }
 
     fun commitSearch(q: String) {
@@ -226,34 +300,69 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        ScreenshotIndexer.schedulePeriodic(context, prefs.autoScanEnabled)
-        runScan()
-        if (prefs.githubRepo.isNotBlank()) {
-            AppUpdater.checkForUpdate(prefs.githubRepo, BuildConfig.VERSION_NAME)
-                .onSuccess { if (it != null) availableUpdate = it }
+    // Defer initial scan & update check until after splash completes so the animation stays silky-smooth
+    LaunchedEffect(showSplash) {
+        if (!showSplash) {
+            ScreenshotIndexer.schedulePeriodic(context, prefs.autoScanEnabled)
+            runScan(ignoreCooldown = false)
+            if (prefs.githubRepo.isNotBlank()) {
+                AppUpdater.checkForUpdate(prefs.githubRepo, BuildConfig.VERSION_NAME)
+                    .onSuccess { if (it != null) availableUpdate = it }
+            }
         }
     }
 
-    LaunchedEffect(searchQuery, screenshots, cloudEnabled, cloudUrl) {
+    // Auto-fetch newly captured screenshots & photos in real time (MediaStore observer + ON_RESUME)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, showSplash) {
+        if (showSplash) return@DisposableEffect onDispose {}
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val debouncedScan = Runnable { runScan(ignoreCooldown = false) }
+        val mediaObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                mainHandler.removeCallbacks(debouncedScan)
+                mainHandler.postDelayed(debouncedScan, 700L)
+            }
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mainHandler.removeCallbacks(debouncedScan)
+                mainHandler.postDelayed(debouncedScan, 250L)
+            }
+        }
+
+        context.contentResolver.registerContentObserver(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            true,
+            mediaObserver
+        )
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+        onDispose {
+            mainHandler.removeCallbacks(debouncedScan)
+            context.contentResolver.unregisterContentObserver(mediaObserver)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
+
+    LaunchedEffect(searchQuery, screenshots, cloudEnabled, geminiApiKey) {
         if (searchQuery.isBlank()) {
             isSearching = false
             searchResults = screenshots.map { ScoredScreenshot(it, 1.0) }
         } else {
             isSearching = true
             searchResults = withContext(Dispatchers.IO) {
-                // 1. Run fast local database search first
                 val fts = ScreenshotIntelligence.buildFtsQuery(searchQuery)
                 val ftsMatches = if (fts.isNotEmpty()) {
                     runCatching { dao.searchFts(fts).map { it.uri }.toSet() }.getOrDefault(emptySet())
                 } else emptySet()
                 val localResults = ScreenshotIntelligence.hybridSearch(searchQuery, screenshots, ftsMatches)
 
-                // 2. Only invoke Gemini query-to-filters when advanced/multilingual understanding is needed
-                if (cloudEnabled && cloudUrl.isNotBlank() &&
+                if (cloudEnabled && geminiApiKey.isNotBlank() &&
                     ScreenshotIntelligence.needsCloudQueryParsing(searchQuery, localResults.size)
                 ) {
-                    val parsed = CloudAiClient.parseQuery(cloudUrl, searchQuery).getOrNull()
+                    val parsed = CloudAiClient.parseQuery(geminiApiKey, geminiModel, searchQuery).getOrNull()
                     if (parsed != null) {
                         val cloudFiltered = ScreenshotIntelligence.applyStructuredFilters(parsed, screenshots)
                         if (cloudFiltered.isNotEmpty()) return@withContext cloudFiltered
@@ -275,11 +384,19 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
         screenshots.firstOrNull { it.uri == selectedScreenshotUri }
     }
 
+    LaunchedEffect(selectedScreenshot != null, showSplash) {
+        if (!showSplash) {
+            onDarkSystemBarsChanged(selectedScreenshot != null)
+        }
+    }
+
+    // Root container properly inset below status bar (clock/battery clearly visible) and above nav bar
     Surface(Modifier.fillMaxSize(), color = StitchColors.Surface) {
         Box(
             Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
             AnimatedContent(
                 targetState = activeTab,
@@ -290,12 +407,20 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                 when (tab) {
                     NavTab.Home -> HomeTab(
                         screenshots = screenshots,
+                        snapCleanQueue = snapCleanQueue,
+                        pendingDeletion = pendingDeletion,
+                        duplicateUris = duplicateUris,
+                        canUndoSnapClean = snapCleanUndoStack.isNotEmpty(),
+                        categoryCounts = categoryCounts,
                         favourites = favourites,
                         collections = collections,
                         collectionCounts = collectionCounts,
                         duplicateCount = duplicateGroups.size,
-                        isScanning = isScanning,
-                        scanMessage = scanMessage,
+                        syncState = syncState,
+                        queuedCloudCount = queuedCloudCount,
+                        cloudEnabled = cloudEnabled && geminiApiKey.isNotBlank(),
+                        hideBrandDuringSplash = showSplash,
+                        onHeaderAnchorMeasured = { headerAnchor = it },
                         onOpenSettings = { showSettings = true },
                         onOpenDuplicates = { showDuplicates = true },
                         onSubmitQuickSearch = { q ->
@@ -320,7 +445,26 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                             selectedCollection = col
                             activeTab = NavTab.Collections
                         },
-                        onRefresh = ::runScan,
+                        onSnapCleanKeep = { item ->
+                            snapCleanUndoStack = (snapCleanUndoStack + item.uri).takeLast(30)
+                            scope.launch(Dispatchers.IO) { dao.setCleanStatus(item.uri, "KEPT") }
+                        },
+                        onSnapCleanClear = { item ->
+                            snapCleanUndoStack = (snapCleanUndoStack + item.uri).takeLast(30)
+                            scope.launch(Dispatchers.IO) { dao.setCleanStatus(item.uri, "PENDING_DELETE") }
+                        },
+                        onSnapCleanUndo = {
+                            val lastUri = snapCleanUndoStack.lastOrNull() ?: return@HomeTab
+                            snapCleanUndoStack = snapCleanUndoStack.dropLast(1)
+                            scope.launch(Dispatchers.IO) { dao.setCleanStatus(lastUri, "UNREVIEWED") }
+                        },
+                        onSnapCleanReset = {
+                            snapCleanUndoStack = emptyList()
+                            scope.launch(Dispatchers.IO) { dao.resetKeptForReview() }
+                        },
+                        onOpenPendingDeletion = { showPendingDeletion = true },
+                        onRefresh = { runScan(ignoreCooldown = false) },
+                        onRetryQueuedSync = { runScan(ignoreCooldown = true) },
                         onSelectScreenshot = { selectedScreenshotUri = it.uri }
                     )
 
@@ -370,14 +514,22 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                 }
             }
 
-            // Floating Dark Pill Navigation Bar with animated 3-star sparkle
+            // Floating Matte-Obsidian Pill Navigation Dock
             FloatingPillNavBar(
                 activeTab = activeTab,
                 onSelect = { activeTab = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+        }
+
+        // Premium 5-Frame Cold-Launch Splash Overlay (full-screen, flies logo into Home header)
+        if (showSplash) {
+            ScreenSnapySplashOverlay(
+                headerAnchor = headerAnchor,
+                onDarkBackgroundChanged = onDarkSystemBarsChanged,
+                onFinished = { showSplash = false }
             )
         }
 
@@ -387,7 +539,8 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                 item = selectedScreenshot,
                 collections = collections,
                 memberCollectionIds = memberCollectionIds,
-                cloudEnabled = cloudEnabled,
+                cloudEnabled = cloudEnabled && geminiApiKey.isNotBlank() &&
+                    selectedScreenshot.imageType in ImageTypeClassifier.CLOUD_ELIGIBLE_TYPES,
                 onDismiss = { selectedScreenshotUri = null },
                 onFindSimilar = {
                     val target = selectedScreenshot
@@ -423,14 +576,21 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                 onCloudEnrich = {
                     val res = CloudAiClient.analyzeImage(
                         context = context,
-                        baseUrl = cloudUrl,
+                        apiKey = geminiApiKey,
+                        model = geminiModel,
                         uriString = selectedScreenshot.uri,
                         displayName = selectedScreenshot.displayName,
-                        sha256 = selectedScreenshot.sha256,
                         ocrHint = selectedScreenshot.ocrText
                     )
                     res.fold(
                         onSuccess = { g ->
+                            val refinedType = ImageTypeClassifier.classify(
+                                selectedScreenshot.relativePath,
+                                selectedScreenshot.displayName,
+                                selectedScreenshot.mimeType,
+                                g.sourceApp,
+                                g.category
+                            )
                             withContext(Dispatchers.IO) {
                                 dao.updateAnalysis(
                                     uri = selectedScreenshot.uri,
@@ -448,12 +608,13 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                                     pHash = selectedScreenshot.pHash,
                                     cloudEnriched = true,
                                     analyzedAtMillis = System.currentTimeMillis(),
-                                    searchKeywords = g.searchKeywords
+                                    searchKeywords = g.searchKeywords,
+                                    imageType = refinedType
                                 )
                             }
                             "Updated to ${g.category}"
                         },
-                        onFailure = { "Could not connect to cloud" }
+                        onFailure = { "Limit reached or offline — try again later" }
                     )
                 }
             )
@@ -461,12 +622,13 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
 
         if (pendingDeleteScreenshot != null) {
             ConfirmDeleteDialog(
-                title = "Delete screenshot?",
-                message = "This screenshot will be permanently removed from your phone.",
+                title = "Move to Recycle Bin?",
+                message = "This image will be moved to your phone's Recycle Bin and will not be permanently deleted.",
+                confirmLabel = "Move to Recycle Bin",
                 onConfirm = {
                     val uri = pendingDeleteScreenshot!!.uri
                     selectedScreenshotUri = null
-                    onRequestSafeDelete(listOf(uri))
+                    onRequestSafeTrash(listOf(uri))
                 },
                 onDismiss = { pendingDeleteScreenshot = null }
             )
@@ -500,10 +662,32 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
             )
         }
 
+        if (showPendingDeletion) {
+            PendingDeletionDialog(
+                items = pendingDeletion,
+                onRestoreOne = { uri ->
+                    scope.launch(Dispatchers.IO) { dao.setCleanStatus(uri, "UNREVIEWED") }
+                },
+                onRestoreAll = {
+                    val uris = pendingDeletion.map { it.uri }
+                    scope.launch(Dispatchers.IO) {
+                        uris.forEach { dao.setCleanStatus(it, "UNREVIEWED") }
+                    }
+                },
+                onMoveToTrash = { uris ->
+                    onRequestSafeTrash(uris)
+                },
+                onPreview = { item ->
+                    selectedScreenshotUri = item.uri
+                },
+                onDismiss = { showPendingDeletion = false }
+            )
+        }
+
         if (showDuplicates) {
             DuplicatesDialog(
                 groups = duplicateGroups,
-                onRequestDelete = onRequestSafeDelete,
+                onRequestDelete = onRequestSafeTrash,
                 onDismiss = { showDuplicates = false }
             )
         }
@@ -544,7 +728,8 @@ private fun FloatingPillNavBar(
         modifier = modifier.fillMaxWidth(),
         shape = CircleShape,
         color = StitchColors.InverseSurface,
-        shadowElevation = 10.dp
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        shadowElevation = 12.dp
     ) {
         Row(
             Modifier
@@ -555,14 +740,21 @@ private fun FloatingPillNavBar(
         ) {
             NavTab.entries.forEach { tab ->
                 val selected = activeTab == tab
-                val tint = if (selected) StitchColors.OnSurface else StitchColors.InverseOnSurface.copy(alpha = 0.7f)
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) StitchColors.SurfaceContainerLowest else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "nav_pill_bg"
+                )
+                val tint by animateColorAsState(
+                    targetValue = if (selected) StitchColors.OnSurface else StitchColors.InverseOnSurface.copy(alpha = 0.68f),
+                    animationSpec = tween(180),
+                    label = "nav_pill_tint"
+                )
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (selected) StitchColors.SurfaceContainerLowest else StitchColors.InverseSurface
-                        )
+                        .background(bgColor)
                         .clickable { onSelect(tab) },
                     contentAlignment = Alignment.Center
                 ) {

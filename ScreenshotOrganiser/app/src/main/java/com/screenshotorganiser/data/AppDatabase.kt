@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CollectionItemCrossRef::class,
         SearchHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -40,6 +40,18 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE screenshots ADD COLUMN analyzedAtMillis INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE screenshots ADD COLUMN searchKeywords TEXT NOT NULL DEFAULT ''")
                 rebuildFts(db, includeSearchKeywords = true)
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN imageType TEXT NOT NULL DEFAULT 'Screenshot'")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN dateTakenMillis INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN mimeType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN cleanStatus TEXT NOT NULL DEFAULT 'UNREVIEWED'")
+                // Backfill capture date from existing dateAddedSeconds for previously scanned records
+                db.execSQL("UPDATE screenshots SET dateTakenMillis = dateAddedSeconds * 1000 WHERE dateTakenMillis = 0 AND dateAddedSeconds > 0")
             }
         }
 

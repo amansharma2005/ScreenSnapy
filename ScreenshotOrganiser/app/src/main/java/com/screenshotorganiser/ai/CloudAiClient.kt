@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -36,125 +37,235 @@ data class ParsedQueryFilters(
     val dateRangeDays: Int?
 )
 
-class QuotaExceededException(message: String) : Exception(message)
+class QuotaExceededException(
+    message: String,
+    val retryAfterSeconds: Long? = null
+) : Exception(message)
 
+/**
+ * Calls the official Google Gemini Interactions API (v1/interactions) directly from Android
+ * using the user's locally stored API key (zero server required, works anywhere on Wi-Fi or 5G).
+ * Sets store=false on every call for user privacy.
+ */
 object CloudAiClient {
-    suspend fun checkHealth(baseUrl: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val conn = (URL("${baseUrl.trimEnd('/')}/health").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4000
-                readTimeout = 4000
-            }
-            try {
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                val used = json.optInt("quota_used", 0)
-                val limit = json.optInt("quota_limit", 500)
-                "Connected ($used/$limit today)"
-            } finally {
-                conn.disconnect()
+    private const val INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
+    private val ALLOWED_CATEGORIES = ScreenshotIntelligence.ALL_CATEGORIES
+
+    suspend fun testApiKey(apiKey: String, model: String = "gemini-3.5-flash-lite"): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(apiKey.isNotBlank()) { "Enter your Gemini API key first" }
+                val payload = JSONObject().apply {
+                    put("model", model)
+                    put("input", "Reply with only JSON: {\"ok\": true}")
+                    put("store", false)
+                }
+                callInteractions(apiKey, payload)
+                "Connected"
             }
         }
-    }
 
     /**
-     * Resizes the screenshot to <= 1024px JPEG (~70-120 KB) to save RAM & bandwidth on budget phones,
-     * then sends it to the secure FastAPI Gemini gateway for structured image understanding.
+     * Resizes the screenshot to <= 1024px JPEG (~70-120 KB) and sends it directly to Gemini
+     * for structured image understanding, classification, and multilingual search keywords.
      */
     suspend fun analyzeImage(
         context: Context,
-        baseUrl: String,
+        apiKey: String,
+        model: String,
         uriString: String,
         displayName: String,
-        sha256: String,
         ocrHint: String = ""
     ): Result<GeminiAnalysisResult> = withContext(Dispatchers.IO) {
         runCatching {
+            require(apiKey.isNotBlank()) { "Gemini API key not set" }
             val b64 = encodeResizedJpegBase64(context, uriString, maxDim = 1024, quality = 80)
                 ?: error("Could not read image")
 
-            val payload = JSONObject().apply {
-                put("image_base64", b64)
-                put("mime_type", "image/jpeg")
-                put("display_name", displayName)
-                put("sha256", sha256)
-                put("ocr_hint", ocrHint.take(500))
-            }.toString()
+            val prompt = buildString {
+                appendLine("Analyze this smartphone screenshot and return ONLY valid JSON (no markdown) with these exact keys:")
+                appendLine("{")
+                appendLine("  \"category\": one of [${ALLOWED_CATEGORIES.joinToString(", ") { "\"$it\"" }}],")
+                appendLine("  \"source_app\": string (e.g. Amazon, Instagram, WhatsApp, GPay, IRCTC, or \"\"),")
+                appendLine("  \"content_type\": string (Product Listing, Educational Post, Advertisement, Receipt, Ticket, Code Snippet, Chat, Document, General),")
+                appendLine("  \"confidence\": number 0.0 to 1.0,")
+                appendLine("  \"needs_review\": boolean,")
+                appendLine("  \"description\": short 1-sentence plain description,")
+                appendLine("  \"tags\": array of up to 6 strings,")
+                appendLine("  \"extracted_info\": concise key facts visible (product, brand, price, discount, amount, date, ref ID, destination, error) — NEVER invent missing info,")
+                appendLine("  \"ocr_text\": key readable text visible,")
+                appendLine("  \"search_keywords\": array of up to 12 multilingual keywords (English + Hindi/Hinglish equivalents + visual details like colors/objects)")
+                appendLine("}")
+                appendLine("Classify by ACTUAL PURPOSE, not just app (e.g. educational Instagram post = Education, Instagram shopping ad = Shopping). If uncertain, set category=\"Uncategorised\" and needs_review=true.")
+                appendLine("Filename: $displayName")
+                if (ocrHint.isNotBlank()) appendLine("Text hint: ${ocrHint.take(400)}")
+            }
 
-            val conn = (URL("${baseUrl.trimEnd('/')}/analyze-image").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 8000
-                readTimeout = 25000
-                setRequestProperty("Content-Type", "application/json")
+            val inputArray = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "text")
+                    put("text", prompt)
+                })
+                put(JSONObject().apply {
+                    put("type", "image")
+                    put("data", b64)
+                    put("mime_type", "image/jpeg")
+                })
             }
-            try {
-                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode == 429) throw QuotaExceededException("Daily limit reached")
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                GeminiAnalysisResult(
-                    category = json.optString("category", "Uncategorised"),
-                    sourceApp = json.optString("source_app", ""),
-                    contentType = json.optString("content_type", "General"),
-                    confidence = json.optDouble("confidence", 0.5).toFloat(),
-                    needsReview = json.optBoolean("needs_review", false),
-                    description = json.optString("description", ""),
-                    tags = json.optString("tags", ""),
-                    extractedInfo = json.optString("extracted_info", ""),
-                    ocrText = json.optString("ocr_text", ocrHint),
-                    searchKeywords = json.optString("search_keywords", ""),
-                    modelVersion = json.optString("model_version", "gemini"),
-                    provider = json.optString("provider", "gemini")
-                )
-            } finally {
-                conn.disconnect()
+
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("input", inputArray)
+                put("store", false)
             }
+
+            val text = callInteractions(apiKey, payload)
+            val json = parseJsonObject(text)
+            val rawCat = json.optString("category", "Uncategorised")
+            val category = if (rawCat in ALLOWED_CATEGORIES) rawCat else "Uncategorised"
+            val confidence = json.optDouble("confidence", 0.6).toFloat().coerceIn(0f, 1f)
+            val needsReview = json.optBoolean("needs_review", false) || category == "Uncategorised" || confidence < 0.45f
+
+            GeminiAnalysisResult(
+                category = category,
+                sourceApp = json.optString("source_app", "").trim(),
+                contentType = json.optString("content_type", "General").trim(),
+                confidence = confidence,
+                needsReview = needsReview,
+                description = json.optString("description", "").trim(),
+                tags = jsonArrayToCsv(json.optJSONArray("tags"), 6),
+                extractedInfo = json.optString("extracted_info", "").trim(),
+                ocrText = json.optString("ocr_text", "").trim().ifBlank { ocrHint },
+                searchKeywords = jsonArrayToCsv(json.optJSONArray("search_keywords"), 12),
+                modelVersion = model,
+                provider = "gemini-direct"
+            )
         }
     }
 
     /**
-     * Converts a natural-language English/Hindi/Hinglish query into structured local Room filters.
-     * NEVER uploads the user's screenshot library during search.
+     * Converts an English/Hindi/Hinglish natural-language query into structured local Room filters.
+     * NEVER uploads screenshots during search.
      */
-    suspend fun parseQuery(baseUrl: String, query: String): Result<ParsedQueryFilters> =
+    suspend fun parseQuery(apiKey: String, model: String, query: String): Result<ParsedQueryFilters> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val payload = JSONObject().apply { put("query", query) }.toString()
-                val conn = (URL("${baseUrl.trimEnd('/')}/parse-query").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 4000
-                    readTimeout = 10000
-                    setRequestProperty("Content-Type", "application/json")
+                require(apiKey.isNotBlank()) { "Gemini API key not set" }
+                val prompt = buildString {
+                    appendLine("Convert this user screenshot search query (may be English, Hindi, Hinglish, or any language) into ONLY valid JSON (no markdown):")
+                    appendLine("{")
+                    appendLine("  \"categories\": array of matching categories from [${ALLOWED_CATEGORIES.joinToString(", ") { "\"$it\"" }}],")
+                    appendLine("  \"keywords\": array of English + original keywords, visual attributes (e.g. blue, laptop), brands, topics,")
+                    appendLine("  \"source_app\": string or null,")
+                    appendLine("  \"max_price\": number or null,")
+                    appendLine("  \"min_price\": number or null,")
+                    appendLine("  \"date_range_days\": integer (today=1, yesterday=2, last week=7, this month=30) or null")
+                    appendLine("}")
+                    appendLine("Query: $query")
                 }
-                try {
-                    if (conn.responseCode == 429) throw QuotaExceededException("Daily limit reached")
-                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                    val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                    val cats = buildList {
-                        val arr = json.optJSONArray("categories")
-                        if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
-                    }
-                    val kws = buildList {
-                        val arr = json.optJSONArray("keywords")
-                        if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
-                    }
-                    ParsedQueryFilters(
-                        categories = cats,
-                        keywords = kws,
-                        sourceApp = json.optString("source_app", "").ifBlank { null },
-                        maxPrice = if (json.isNull("max_price")) null else json.optDouble("max_price"),
-                        minPrice = if (json.isNull("min_price")) null else json.optDouble("min_price"),
-                        dateRangeDays = if (json.isNull("date_range_days")) null else json.optInt("date_range_days")
-                    )
-                } finally {
-                    conn.disconnect()
+
+                val payload = JSONObject().apply {
+                    put("model", model)
+                    put("input", prompt)
+                    put("store", false)
                 }
+
+                val text = callInteractions(apiKey, payload)
+                val json = parseJsonObject(text)
+                val cats = buildList {
+                    val arr = json.optJSONArray("categories")
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val c = arr.optString(i, "")
+                        if (c in ALLOWED_CATEGORIES) add(c)
+                    }
+                }
+                val kws = buildList {
+                    val arr = json.optJSONArray("keywords")
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val k = arr.optString(i, "").trim()
+                        if (k.isNotEmpty()) add(k)
+                    }
+                }
+                ParsedQueryFilters(
+                    categories = cats,
+                    keywords = kws.take(15),
+                    sourceApp = if (json.isNull("source_app")) null else json.optString("source_app", "").ifBlank { null },
+                    maxPrice = if (json.isNull("max_price")) null else json.optDouble("max_price"),
+                    minPrice = if (json.isNull("min_price")) null else json.optDouble("min_price"),
+                    dateRangeDays = if (json.isNull("date_range_days")) null else json.optInt("date_range_days")
+                )
             }
         }
+
+    private fun callInteractions(apiKey: String, payload: JSONObject): String {
+        val conn = (URL(INTERACTIONS_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 25000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code == 429) {
+                val errBody = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
+                val headerRetry = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+                val defaultCooldownSec = if (errBody.contains("day", ignoreCase = true) || errBody.contains("daily", ignoreCase = true)) {
+                    3600L // Check again in 1 hour for daily quota reset
+                } else {
+                    15L * 60L // Wait 15 minutes for per-minute/burst rate limits
+                }
+                throw QuotaExceededException("Limit reached", retryAfterSeconds = headerRetry ?: defaultCooldownSec)
+            }
+            if (code !in 200..299) {
+                val errBody = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
+                error("HTTP $code ${errBody.take(120)}")
+            }
+            val body = conn.inputStream.bufferedReader().readText()
+            val root = JSONObject(body)
+            val steps = root.optJSONArray("steps") ?: error("Empty response")
+            val sb = StringBuilder()
+            for (i in 0 until steps.length()) {
+                val step = steps.getJSONObject(i)
+                if (step.optString("type") == "model_output") {
+                    val content = step.optJSONArray("content") ?: continue
+                    for (j in 0 until content.length()) {
+                        val part = content.getJSONObject(j)
+                        if (part.optString("type") == "text") {
+                            sb.append(part.optString("text", ""))
+                        }
+                    }
+                }
+            }
+            return sb.toString().trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseJsonObject(raw: String): JSONObject {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        val slice = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        return JSONObject(slice)
+    }
+
+    private fun jsonArrayToCsv(arr: JSONArray?, limit: Int): String {
+        if (arr == null) return ""
+        return buildList {
+            for (i in 0 until minOf(arr.length(), limit)) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }.joinToString(", ")
+    }
 
     private fun encodeResizedJpegBase64(context: Context, uriString: String, maxDim: Int, quality: Int): String? =
         runCatching {

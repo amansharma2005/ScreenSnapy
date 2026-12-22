@@ -13,10 +13,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Exact light-mode monochromatic tokens from Stitch DESIGN.md ("Screenshot Organiser").
+ * Modern monochromatic design tokens for ScreenSnapy.
  */
 object StitchColors {
-    val Primary = Color(0xFF111113)
+    val Primary = Color(0xFF0F0F12)
     val OnPrimary = Color(0xFFFFFFFF)
     val PrimaryContainer = Color(0xFF27272A)
     val OnPrimaryContainer = Color(0xFFF4F4F5)
@@ -27,21 +27,24 @@ object StitchColors {
     val OnSecondaryContainer = Color(0xFF18181B)
 
     val Tertiary = Color(0xFF18181B)
-    val Error = Color(0xFFBA1A1A)
-    val Success = Color(0xFF15803D)
+    val Error = Color(0xFFDC2626)
+    val Success = Color(0xFF059669)
+    val WarningContainer = Color(0xFFFEF3C7)
+    val OnWarningContainer = Color(0xFF92400E)
+    val WarningBorder = Color(0xFFFDE68A)
 
-    val Surface = Color(0xFFF5F5F7)
+    val Surface = Color(0xFFF4F4F6)
     val SurfaceContainerLowest = Color(0xFFFFFFFF)
-    val SurfaceContainerLow = Color(0xFFEFEFF2)
-    val SurfaceContainer = Color(0xFFE5E5EA)
-    val SurfaceContainerHigh = Color(0xFFDCDCE2)
+    val SurfaceContainerLow = Color(0xFFECECF0)
+    val SurfaceContainer = Color(0xFFE4E4EA)
+    val SurfaceContainerHigh = Color(0xFFDADAE2)
 
-    val OnSurface = Color(0xFF111113)
-    val OnSurfaceVariant = Color(0xFF52525B)
+    val OnSurface = Color(0xFF0F0F12)
+    val OnSurfaceVariant = Color(0xFF63636E)
     val Outline = Color(0xFF71717A)
-    val OutlineVariant = Color(0xFFE4E4E7)
+    val OutlineVariant = Color(0xFFE6E6EC)
 
-    val InverseSurface = Color(0xFF141416)
+    val InverseSurface = Color(0xFF111114)
     val InverseOnSurface = Color(0xFFFFFFFF)
 
     val GhostBorder = BorderStroke(1.dp, OutlineVariant)
@@ -76,10 +79,10 @@ private val StitchLightColorScheme = lightColorScheme(
 private val StitchTypography = Typography(
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.2).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.4).sp,
         color = StitchColors.OnSurface
     ),
     headlineMedium = TextStyle(
@@ -87,7 +90,7 @@ private val StitchTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
-        letterSpacing = (-0.1).sp,
+        letterSpacing = (-0.2).sp,
         color = StitchColors.OnSurface
     ),
     titleMedium = TextStyle(
@@ -95,13 +98,14 @@ private val StitchTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
+        letterSpacing = (-0.1).sp,
         color = StitchColors.OnSurface
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 19.sp,
         color = StitchColors.OnSurface
     ),
     bodyMedium = TextStyle(
@@ -115,23 +119,21 @@ private val StitchTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 0.1.sp,
+        lineHeight = 17.sp,
         color = StitchColors.OnSurfaceVariant
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
+        lineHeight = 20.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.1.sp
     )
 )
 
@@ -151,4 +153,3 @@ fun StitchTheme(content: @Composable () -> Unit) {
         content = content
     )
 }
-

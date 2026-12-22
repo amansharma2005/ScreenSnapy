@@ -7,7 +7,9 @@ import android.net.NetworkCapabilities
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -17,17 +19,54 @@ import com.screenshotorganiser.ai.OcrEngine
 import com.screenshotorganiser.ai.QuotaExceededException
 import com.screenshotorganiser.ai.ScreenshotIntelligence
 import com.screenshotorganiser.data.DatabaseProvider
+import com.screenshotorganiser.data.ImageTypeClassifier
 import com.screenshotorganiser.data.PreferencesStore
 import com.screenshotorganiser.data.ScreenshotScanner
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-data class IndexProgress(val totalFound: Int, val newlyProcessed: Int, val pausedOrLowMem: Boolean = false)
+data class SyncProgressState(
+    val isRunning: Boolean = false,
+    val current: Int = 0,
+    val total: Int = 0,
+    val statusText: String = "Ready",
+    val isQuotaPaused: Boolean = false,
+    val resumeAtMillis: Long = 0L
+)
 
 object ScreenshotIndexer {
+    private val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private val scanMutex = Mutex()
+    private val rescanRequested = AtomicBoolean(false)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _progress = MutableStateFlow(SyncProgressState())
+    val progress: StateFlow<SyncProgressState> = _progress.asStateFlow()
+
+    /**
+     * Launches indexing on a process-level scope (survives UI recomposition / backgrounding)
+     * and guarantees only one scan runs at a time.
+     */
+    fun triggerScanAsync(context: Context, ignoreCooldown: Boolean = false) {
+        val appCtx = context.applicationContext
+        appScope.launch {
+            scanAndIndex(appCtx, ignoreCooldown = ignoreCooldown)
+        }
+    }
+
     private fun isDeviceLowMemory(context: Context): Boolean = runCatching {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         val info = ActivityManager.MemoryInfo()
@@ -44,170 +83,373 @@ object ScreenshotIndexer {
         if (wifiOnly) caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) else true
     }.getOrDefault(false)
 
+    fun formatResumeTime(epochMillis: Long): String =
+        if (epochMillis > 0L) timeFmt.format(Date(epochMillis)) else ""
+
     suspend fun scanAndIndex(
         context: Context,
-        onStatus: (String) -> Unit = {}
-    ): IndexProgress = withContext(Dispatchers.IO) {
+        ignoreCooldown: Boolean = false
+    ): SyncProgressState = withContext(Dispatchers.IO) {
+        if (!scanMutex.tryLock()) {
+            // Another scan is active — remember to do one follow-up pass so new screenshots are never missed
+            rescanRequested.set(true)
+            return@withContext _progress.value
+        }
+
+        try {
+            var finalResult: SyncProgressState
+            var firstPass = true
+            do {
+                rescanRequested.set(false)
+                finalResult = runScanPass(context, ignoreCooldown = ignoreCooldown && firstPass)
+                firstPass = false
+            } while (rescanRequested.getAndSet(false))
+            finalResult
+        } finally {
+            scanMutex.unlock()
+        }
+    }
+
+    private suspend fun runScanPass(
+        context: Context,
+        ignoreCooldown: Boolean
+    ): SyncProgressState {
         val prefs = PreferencesStore(context)
         if (prefs.indexingPaused) {
-            onStatus("Scanning paused")
-            return@withContext IndexProgress(0, 0, pausedOrLowMem = true)
+            val state = SyncProgressState(isRunning = false, statusText = "Scanning paused")
+            _progress.value = state
+            return state
+        }
+
+        if (ignoreCooldown) {
+            prefs.cloudCooldownUntilMillis = 0L
         }
 
         val db = DatabaseProvider.get(context)
         val dao = db.screenshotDao()
 
-        onStatus("Scanning screenshots…")
-        val found = ScreenshotScanner(context).scan()
-        dao.insertIgnoreAll(found)
-        if (found.isNotEmpty()) {
-            dao.pruneMissing(found.map { it.uri })
-        }
-
-        val cloudAllowedNow = prefs.cloudAiEnabled &&
-            prefs.cloudServerUrl.isNotBlank() &&
-            canUseCloudNetwork(context, prefs.wifiOnlyCloud)
-
-        val pending = dao.getPendingAnalysis(cloudEnabled = cloudAllowedNow)
-        if (pending.isEmpty()) {
-            onStatus("${found.size} screenshots ready")
-            return@withContext IndexProgress(found.size, 0)
-        }
-
-        val ocrEngine = OcrEngine(context)
-        var processed = 0
-        var stoppedEarly = false
-        var quotaHit = false
-
-        // Sequential one-image-at-a-time processing for low-RAM devices
-        for (item in pending) {
-            if (!currentCoroutineContext().isActive || prefs.indexingPaused) {
-                stoppedEarly = true
-                onStatus("Paused (${processed}/${pending.size})")
-                break
-            }
-            if (isDeviceLowMemory(context)) {
-                stoppedEarly = true
-                onStatus("Paused to save memory")
-                break
-            }
-
-            val ok = runCatching {
-                val hashes = DuplicateDetector.computeHashes(context, item.uri)
-
-                // Deduplication: reuse existing Gemini analysis for exact duplicates without re-uploading
-                val existingDupe = if (hashes.sha256.isNotEmpty()) {
-                    dao.findAnalyzedBySha256(hashes.sha256, item.uri)
-                } else null
-
-                if (existingDupe != null) {
-                    dao.updateAnalysis(
-                        uri = item.uri,
-                        ocrText = existingDupe.ocrText,
-                        modelVersion = existingDupe.modelVersion,
-                        category = existingDupe.category,
-                        tags = existingDupe.tags,
-                        description = existingDupe.description,
-                        extractedInfo = existingDupe.extractedInfo,
-                        sourceApp = existingDupe.sourceApp,
-                        contentType = existingDupe.contentType,
-                        confidence = existingDupe.confidence,
-                        needsReview = existingDupe.needsReview,
-                        sha256 = hashes.sha256,
-                        pHash = hashes.pHash,
-                        cloudEnriched = true,
-                        analyzedAtMillis = System.currentTimeMillis(),
-                        searchKeywords = existingDupe.searchKeywords
-                    )
-                } else if (cloudAllowedNow && !quotaHit) {
-                    onStatus("Uploading ${processed + 1}/${pending.size}…")
-                    val quickOcr = if (item.ocrDone && item.ocrText.isNotEmpty()) item.ocrText else ocrEngine.extractText(item.uri)
-                    val cloudRes = CloudAiClient.analyzeImage(
-                        context = context,
-                        baseUrl = prefs.cloudServerUrl,
-                        uriString = item.uri,
-                        displayName = item.displayName,
-                        sha256 = hashes.sha256,
-                        ocrHint = quickOcr
-                    )
-                    cloudRes.fold(
-                        onSuccess = { g ->
-                            dao.updateAnalysis(
-                                uri = item.uri,
-                                ocrText = g.ocrText,
-                                modelVersion = g.modelVersion,
-                                category = g.category,
-                                tags = g.tags,
-                                description = g.description,
-                                extractedInfo = g.extractedInfo,
-                                sourceApp = g.sourceApp,
-                                contentType = g.contentType,
-                                confidence = g.confidence,
-                                needsReview = g.needsReview,
-                                sha256 = hashes.sha256,
-                                pHash = hashes.pHash,
-                                cloudEnriched = true,
-                                analyzedAtMillis = System.currentTimeMillis(),
-                                searchKeywords = g.searchKeywords
-                            )
-                        },
-                        onFailure = { err ->
-                            if (err is QuotaExceededException) quotaHit = true
-                            // Graceful offline/local fallback so the app stays usable
-                            val local = ScreenshotIntelligence.analyze(quickOcr, item.displayName, item.relativePath)
-                            dao.updateAnalysis(
-                                uri = item.uri,
-                                ocrText = quickOcr,
-                                modelVersion = "offline_v1",
-                                category = local.category,
-                                tags = local.tags,
-                                description = local.description,
-                                extractedInfo = local.extractedInfo,
-                                sourceApp = local.sourceApp,
-                                contentType = local.contentType,
-                                confidence = local.confidence,
-                                needsReview = local.needsReview,
-                                sha256 = hashes.sha256,
-                                pHash = hashes.pHash,
-                                cloudEnriched = false,
-                                analyzedAtMillis = System.currentTimeMillis(),
-                                searchKeywords = local.tags
-                            )
-                        }
-                    )
-                } else {
-                    onStatus("Organising ${processed + 1}/${pending.size}…")
-                    val ocrText = if (item.ocrDone && item.ocrText.isNotEmpty()) item.ocrText else ocrEngine.extractText(item.uri)
-                    val local = ScreenshotIntelligence.analyze(ocrText, item.displayName, item.relativePath)
-                    dao.updateAnalysis(
-                        uri = item.uri,
-                        ocrText = ocrText,
-                        modelVersion = "offline_v1",
-                        category = local.category,
-                        tags = local.tags,
-                        description = local.description,
-                        extractedInfo = local.extractedInfo,
-                        sourceApp = local.sourceApp,
-                        contentType = local.contentType,
-                        confidence = local.confidence,
-                        needsReview = local.needsReview,
-                        sha256 = hashes.sha256,
-                        pHash = hashes.pHash,
-                        cloudEnriched = false,
-                        analyzedAtMillis = System.currentTimeMillis(),
-                        searchKeywords = local.tags
-                    )
+            _progress.value = SyncProgressState(isRunning = true, statusText = "Scanning photos…")
+            val found = ScreenshotScanner(context).scan()
+            if (found.isNotEmpty()) {
+                val existingByUri = dao.getAllOnce().associateBy { it.uri }
+                found.chunked(400).forEach { dao.insertIgnoreAll(it) }
+                // Backfill capture date, file size, MIME type & refined imageType on existing rows
+                for (item in found) {
+                    val prev = existingByUri[item.uri]
+                    if (prev != null && (
+                            prev.dateTakenMillis <= 0L ||
+                            prev.fileSizeBytes <= 0L ||
+                            prev.mimeType.isBlank() ||
+                            (prev.imageType == "Other Image" && item.imageType != "Other Image")
+                        )
+                    ) {
+                        dao.updateMediaMetadata(
+                            uri = item.uri,
+                            imageType = item.imageType,
+                            dateTakenMillis = item.dateTakenMillis,
+                            fileSizeBytes = item.fileSizeBytes,
+                            mimeType = item.mimeType
+                        )
+                    }
                 }
-            }.isSuccess
+                // Safe chunked prune (avoids SQLite 999 bind-parameter limit on large galleries)
+                val foundSet = found.mapTo(HashSet(found.size)) { it.uri }
+                val missing = dao.getAllUris().filter { it !in foundSet }
+                missing.chunked(400).forEach { dao.deleteByUris(it) }
+            }
 
-            if (!ok) dao.markFailed(item.uri)
-            processed++
-        }
+            val totalLibrary = found.size
+            val now = System.currentTimeMillis()
+            val cooldownUntil = prefs.cloudCooldownUntilMillis
+            val inCooldown = cooldownUntil > now
 
-        if (!stoppedEarly) {
-            onStatus(if (quotaHit) "Daily cloud limit reached" else "${found.size} screenshots ready")
-        }
-        IndexProgress(found.size, processed, pausedOrLowMem = stoppedEarly)
+            val cloudEnabledAndConnected = prefs.cloudAiEnabled &&
+                prefs.geminiApiKey.isNotBlank() &&
+                canUseCloudNetwork(context, prefs.wifiOnlyCloud)
+
+            val cloudAllowedNow = cloudEnabledAndConnected && !inCooldown
+
+            val pending = dao.getPendingAnalysis(cloudEnabled = cloudEnabledAndConnected)
+            if (pending.isEmpty()) {
+                prefs.cloudCooldownUntilMillis = 0L
+                val done = SyncProgressState(isRunning = false, statusText = "$totalLibrary images ready")
+                _progress.value = done
+                return done
+            }
+
+            // Resume cleanly from exact overall progress (e.g., 91 of 518 instead of 1 of 428)
+            val alreadyCompleted = (totalLibrary - pending.size).coerceAtLeast(0)
+            val ocrEngine = OcrEngine(context)
+            var processedInBatch = 0
+            var stoppedEarly = false
+            var quotaPaused = inCooldown
+            var resumeAt = if (inCooldown) cooldownUntil else 0L
+
+            for (item in pending) {
+                if (prefs.indexingPaused) {
+                    stoppedEarly = true
+                    _progress.value = SyncProgressState(
+                        isRunning = false,
+                        current = alreadyCompleted + processedInBatch,
+                        total = totalLibrary,
+                        statusText = "Scanning paused"
+                    )
+                    break
+                }
+                if (isDeviceLowMemory(context)) {
+                    stoppedEarly = true
+                    _progress.value = SyncProgressState(
+                        isRunning = false,
+                        current = alreadyCompleted + processedInBatch,
+                        total = totalLibrary,
+                        statusText = "Paused to save memory"
+                    )
+                    break
+                }
+
+                val isCloudEligible = item.imageType in ImageTypeClassifier.CLOUD_ELIGIBLE_TYPES
+
+                // Double-check DB before uploading: NEVER upload an already-uploaded photo again
+                if (isCloudEligible && cloudAllowedNow && dao.isCloudEnriched(item.uri) == true) {
+                    processedInBatch++
+                    continue
+                }
+
+                // If limit reached, keep remaining already-offline-indexed screenshots queued without calling Gemini
+                if (isCloudEligible && quotaPaused && item.processingStatus == "DONE") {
+                    continue
+                }
+
+                val displayStep = (alreadyCompleted + processedInBatch + 1).coerceAtMost(totalLibrary.coerceAtLeast(1))
+
+                val ok = runCatching {
+                    val hashes = DuplicateDetector.computeHashes(context, item.uri)
+
+                    // Non-screenshot gallery photos (Camera, WhatsApp Image, Instagram, etc.) stay fast & local
+                    // so SnapClean is instant and cloud quota is reserved for actual screenshots & documents.
+                    if (!isCloudEligible) {
+                        val inferredSource = when (item.imageType) {
+                            "WhatsApp Image" -> "WhatsApp"
+                            "Instagram Image" -> "Instagram"
+                            "Telegram Image" -> "Telegram"
+                            else -> ""
+                        }
+                        val localCategory = when (item.imageType) {
+                            "Camera Photo" -> "Personal"
+                            else -> "Uncategorised"
+                        }
+                        dao.updateAnalysis(
+                            uri = item.uri,
+                            ocrText = "",
+                            modelVersion = "gallery_local_v1",
+                            category = localCategory,
+                            tags = item.imageType,
+                            description = "",
+                            extractedInfo = "",
+                            sourceApp = inferredSource,
+                            contentType = item.imageType,
+                            confidence = 0.85f,
+                            needsReview = false,
+                            sha256 = hashes.sha256,
+                            pHash = hashes.pHash,
+                            cloudEnriched = false,
+                            analyzedAtMillis = System.currentTimeMillis(),
+                            searchKeywords = "${item.imageType}, ${item.displayName}",
+                            imageType = item.imageType
+                        )
+                        return@runCatching
+                    }
+
+                    // Reuse existing Gemini result for exact SHA-256 duplicates without uploading again
+                    val existingDupe = if (hashes.sha256.isNotEmpty()) {
+                        dao.findAnalyzedBySha256(hashes.sha256, item.uri)
+                    } else null
+
+                    if (existingDupe != null) {
+                        val refinedType = ImageTypeClassifier.classify(
+                            item.relativePath,
+                            item.displayName,
+                            item.mimeType,
+                            existingDupe.sourceApp,
+                            existingDupe.category
+                        )
+                        dao.updateAnalysis(
+                            uri = item.uri,
+                            ocrText = existingDupe.ocrText,
+                            modelVersion = existingDupe.modelVersion,
+                            category = existingDupe.category,
+                            tags = existingDupe.tags,
+                            description = existingDupe.description,
+                            extractedInfo = existingDupe.extractedInfo,
+                            sourceApp = existingDupe.sourceApp,
+                            contentType = existingDupe.contentType,
+                            confidence = existingDupe.confidence,
+                            needsReview = existingDupe.needsReview,
+                            sha256 = hashes.sha256,
+                            pHash = hashes.pHash,
+                            cloudEnriched = true,
+                            analyzedAtMillis = System.currentTimeMillis(),
+                            searchKeywords = existingDupe.searchKeywords,
+                            imageType = refinedType
+                        )
+                    } else if (cloudAllowedNow && !quotaPaused) {
+                        _progress.value = SyncProgressState(
+                            isRunning = true,
+                            current = displayStep,
+                            total = totalLibrary,
+                            statusText = "Organising $displayStep of $totalLibrary…"
+                        )
+                        val quickOcr = if (item.ocrDone && item.ocrText.isNotEmpty()) item.ocrText else ocrEngine.extractText(item.uri)
+                        val cloudRes = CloudAiClient.analyzeImage(
+                            context = context,
+                            apiKey = prefs.geminiApiKey,
+                            model = prefs.geminiModel,
+                            uriString = item.uri,
+                            displayName = item.displayName,
+                            ocrHint = quickOcr
+                        )
+                        cloudRes.fold(
+                            onSuccess = { g ->
+                                prefs.cloudCooldownUntilMillis = 0L
+                                val refinedType = ImageTypeClassifier.classify(
+                                    item.relativePath,
+                                    item.displayName,
+                                    item.mimeType,
+                                    g.sourceApp,
+                                    g.category
+                                )
+                                dao.updateAnalysis(
+                                    uri = item.uri,
+                                    ocrText = g.ocrText,
+                                    modelVersion = g.modelVersion,
+                                    category = g.category,
+                                    tags = g.tags,
+                                    description = g.description,
+                                    extractedInfo = g.extractedInfo,
+                                    sourceApp = g.sourceApp,
+                                    contentType = g.contentType,
+                                    confidence = g.confidence,
+                                    needsReview = g.needsReview,
+                                    sha256 = hashes.sha256,
+                                    pHash = hashes.pHash,
+                                    cloudEnriched = true,
+                                    analyzedAtMillis = System.currentTimeMillis(),
+                                    searchKeywords = g.searchKeywords,
+                                    imageType = refinedType
+                                )
+                            },
+                            onFailure = { err ->
+                                if (err is QuotaExceededException) {
+                                    quotaPaused = true
+                                    val delaySec = (err.retryAfterSeconds ?: (15L * 60L)).coerceIn(60L, 6L * 3600L)
+                                    resumeAt = System.currentTimeMillis() + delaySec * 1000L
+                                    prefs.cloudCooldownUntilMillis = resumeAt
+                                    scheduleQuotaAutoResume(context, delaySec)
+                                }
+                                // Keep screenshot usable offline while leaving cloudEnriched = false in queue
+                                val local = ScreenshotIntelligence.analyze(quickOcr, item.displayName, item.relativePath)
+                                val refinedType = ImageTypeClassifier.classify(
+                                    item.relativePath,
+                                    item.displayName,
+                                    item.mimeType,
+                                    local.sourceApp,
+                                    local.category
+                                )
+                                dao.updateAnalysis(
+                                    uri = item.uri,
+                                    ocrText = quickOcr,
+                                    modelVersion = "offline_v1",
+                                    category = local.category,
+                                    tags = local.tags,
+                                    description = local.description,
+                                    extractedInfo = local.extractedInfo,
+                                    sourceApp = local.sourceApp,
+                                    contentType = local.contentType,
+                                    confidence = local.confidence,
+                                    needsReview = local.needsReview,
+                                    sha256 = hashes.sha256,
+                                    pHash = hashes.pHash,
+                                    cloudEnriched = false,
+                                    analyzedAtMillis = System.currentTimeMillis(),
+                                    searchKeywords = local.tags,
+                                    imageType = refinedType
+                                )
+                            }
+                        )
+                    } else {
+                        _progress.value = SyncProgressState(
+                            isRunning = true,
+                            current = displayStep,
+                            total = totalLibrary,
+                            statusText = "Organising $displayStep of $totalLibrary…"
+                        )
+                        val ocrText = if (item.ocrDone && item.ocrText.isNotEmpty()) item.ocrText else ocrEngine.extractText(item.uri)
+                        val local = ScreenshotIntelligence.analyze(ocrText, item.displayName, item.relativePath)
+                        val refinedType = ImageTypeClassifier.classify(
+                            item.relativePath,
+                            item.displayName,
+                            item.mimeType,
+                            local.sourceApp,
+                            local.category
+                        )
+                        dao.updateAnalysis(
+                            uri = item.uri,
+                            ocrText = ocrText,
+                            modelVersion = "offline_v1",
+                            category = local.category,
+                            tags = local.tags,
+                            description = local.description,
+                            extractedInfo = local.extractedInfo,
+                            sourceApp = local.sourceApp,
+                            contentType = local.contentType,
+                            confidence = local.confidence,
+                            needsReview = local.needsReview,
+                            sha256 = hashes.sha256,
+                            pHash = hashes.pHash,
+                            cloudEnriched = false,
+                            analyzedAtMillis = System.currentTimeMillis(),
+                            searchKeywords = local.tags,
+                            imageType = refinedType
+                        )
+                    }
+                }.isSuccess
+
+                if (!ok) dao.markFailed(item.uri)
+                processedInBatch++
+            }
+
+            val finalState = when {
+                stoppedEarly -> SyncProgressState(isRunning = false, statusText = "Scanning paused")
+                quotaPaused -> SyncProgressState(
+                    isRunning = false,
+                    current = alreadyCompleted + processedInBatch,
+                    total = totalLibrary,
+                    statusText = "Limit reached • Resumes around ${formatResumeTime(resumeAt)}",
+                    isQuotaPaused = true,
+                    resumeAtMillis = resumeAt
+                )
+                else -> SyncProgressState(isRunning = false, statusText = "$totalLibrary images ready")
+            }
+            _progress.value = finalState
+            return finalState
+    }
+
+    /**
+     * Automatically wakes up and resumes syncing queued screenshots once the quota cooldown expires.
+     */
+    fun scheduleQuotaAutoResume(context: Context, delaySeconds: Long) {
+        val prefs = PreferencesStore(context)
+        val netType = if (prefs.wifiOnlyCloud) NetworkType.UNMETERED else NetworkType.CONNECTED
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(netType)
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val req = OneTimeWorkRequestBuilder<ScreenshotIndexWorker>()
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork("screenshot_quota_resume", ExistingWorkPolicy.REPLACE, req)
     }
 
     fun schedulePeriodic(context: Context, enabled: Boolean) {

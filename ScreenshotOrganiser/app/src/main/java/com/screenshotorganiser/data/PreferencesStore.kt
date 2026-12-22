@@ -42,5 +42,19 @@ class PreferencesStore(context: Context) {
     var wifiOnlyCloud: Boolean
         get() = prefs.getBoolean("wifi_only_cloud", true)
         set(value) = prefs.edit().putBoolean("wifi_only_cloud", value).apply()
+
+    // Stored locally on-device only (never hardcoded in APK or committed to git)
+    var geminiApiKey: String
+        get() = prefs.getString("gemini_api_key", "") ?: ""
+        set(value) = prefs.edit().putString("gemini_api_key", value.trim()).apply()
+
+    var geminiModel: String
+        get() = prefs.getString("gemini_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
+        set(value) = prefs.edit().putString("gemini_model", value.trim().ifBlank { "gemini-3.5-flash-lite" }).apply()
+
+    // Timestamp (epoch millis) when automatic cloud syncing may resume after a 429 limit
+    var cloudCooldownUntilMillis: Long
+        get() = prefs.getLong("cloud_cooldown_until_millis", 0L)
+        set(value) = prefs.edit().putLong("cloud_cooldown_until_millis", value).apply()
 }
 

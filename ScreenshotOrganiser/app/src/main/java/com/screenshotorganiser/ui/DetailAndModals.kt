@@ -1,6 +1,7 @@
 package com.screenshotorganiser.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -73,134 +75,136 @@ fun GalleryImageViewerDialog(
     var showCategoryPicker by remember { mutableStateOf(false) }
     var enriching by remember { mutableStateOf(false) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    BackHandler(onBack = onDismiss)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0B0D))
+            .pointerInput(Unit) {}
     ) {
+        // Zoomable full-size image
         Box(
-            Modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B0B0D))
-                .systemBarsPadding()
-        ) {
-            // Zoomable full-size image
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(item.uri) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(item.uri) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = nextScale
-                            if (nextScale > 1f) {
-                                val maxX = (size.width * (nextScale - 1f)) / 2f
-                                val maxY = (size.height * (nextScale - 1f)) / 2f
-                                offset = Offset(
-                                    (offset.x + pan.x).coerceIn(-maxX, maxX),
-                                    (offset.y + pan.y).coerceIn(-maxY, maxY)
-                                )
-                            } else {
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .pointerInput(item.uri) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.05f) {
+                                scale = 1f
                                 offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
                             }
                         }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = item.uri,
-                    contentDescription = item.displayName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y
-                        )
-                )
-            }
+                    )
+                }
+                .pointerInput(item.uri) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        if (nextScale > 1f) {
+                            val maxX = (size.width * (nextScale - 1f)) / 2f
+                            val maxY = (size.height * (nextScale - 1f)) / 2f
+                            offset = Offset(
+                                (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                (offset.y + pan.y).coerceIn(-maxY, maxY)
+                            )
+                        } else {
+                            offset = Offset.Zero
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = item.uri,
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y
+                    )
+            )
+        }
 
-            // Clean top bar
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        // Clean top bar
+        Row(
+            Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x88141416))
             ) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Box {
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = { showMoreMenu = true },
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(Color(0x88141416))
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = Color.White)
                 }
-                Box {
-                    IconButton(
-                        onClick = { showMoreMenu = true },
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x88141416))
-                    ) {
-                        Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = Color.White)
-                    }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false }
-                    ) {
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Move to category (${item.category})") },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                        onClick = {
+                            showMoreMenu = false
+                            showCategoryPicker = true
+                        }
+                    )
+                    if (cloudEnabled) {
                         DropdownMenuItem(
-                            text = { Text("Move to category (${item.category})") },
-                            leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                            text = { Text(if (enriching) "Refreshing…" else "Refresh with Cloud") },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
                             onClick = {
                                 showMoreMenu = false
-                                showCategoryPicker = true
-                            }
-                        )
-                        if (cloudEnabled) {
-                            DropdownMenuItem(
-                                text = { Text(if (enriching) "Refreshing…" else "Refresh with Cloud") },
-                                leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    if (!enriching) {
-                                        scope.launch {
-                                            enriching = true
-                                            val msg = onCloudEnrich()
-                                            enriching = false
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
+                                if (!enriching) {
+                                    scope.launch {
+                                        enriching = true
+                                        val msg = onCloudEnrich()
+                                        enriching = false
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
             }
+        }
 
-            // Bottom gallery icon action bar
-            Surface(
-                shape = CircleShape,
-                color = Color(0xE6141416),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
-            ) {
+        // Bottom gallery icon action bar — sits cleanly above system gesture / navigation bar
+        Surface(
+            shape = CircleShape,
+            color = Color(0xE6141416),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+        ) {
                 Row(
                     Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -316,7 +320,6 @@ fun GalleryImageViewerDialog(
                 )
             }
         }
-    }
 }
 
 @Composable
@@ -348,6 +351,7 @@ private fun GalleryActionIcon(
 fun ConfirmDeleteDialog(
     title: String,
     message: String,
+    confirmLabel: String = "Delete",
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -365,7 +369,7 @@ fun ConfirmDeleteDialog(
                 },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = StitchColors.Error)
-            ) { Text("Delete") }
+            ) { Text(confirmLabel) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -386,7 +390,7 @@ fun SettingsDialog(
     val scope = rememberCoroutineScope()
     var cloudEnabled by remember { mutableStateOf(prefs.cloudAiEnabled) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnlyCloud) }
-    var serverUrl by remember { mutableStateOf(prefs.cloudServerUrl) }
+    var geminiKey by remember { mutableStateOf(prefs.geminiApiKey) }
     var autoScan by remember { mutableStateOf(prefs.autoScanEnabled) }
     var indexingPaused by remember { mutableStateOf(prefs.indexingPaused) }
     var githubRepo by remember { mutableStateOf(prefs.githubRepo) }
@@ -454,7 +458,7 @@ fun SettingsDialog(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Wi-Fi only", style = MaterialTheme.typography.titleSmall)
-                            Text("Avoid using mobile data for uploads", style = MaterialTheme.typography.bodySmall)
+                            Text("Avoid using mobile data", style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked = wifiOnly, onCheckedChange = {
                             wifiOnly = it
@@ -464,13 +468,15 @@ fun SettingsDialog(
                         })
                     }
                     OutlinedTextField(
-                        value = serverUrl,
+                        value = geminiKey,
                         onValueChange = {
-                            serverUrl = it
-                            prefs.cloudServerUrl = it
+                            geminiKey = it
+                            prefs.geminiApiKey = it
                             onPrefsChanged()
                         },
-                        label = { Text("Server address") },
+                        label = { Text("Gemini API Key") },
+                        placeholder = { Text("Paste key (saved on phone only)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -478,11 +484,11 @@ fun SettingsDialog(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                healthStatus = "Checking…"
-                                val res = CloudAiClient.checkHealth(serverUrl)
+                                healthStatus = "Testing…"
+                                val res = CloudAiClient.testApiKey(geminiKey, prefs.geminiModel)
                                 healthStatus = res.fold(
-                                    onSuccess = { "Connected" },
-                                    onFailure = { "Could not connect" }
+                                    onSuccess = { "Connected — ready to use" },
+                                    onFailure = { "Invalid key or no internet" }
                                 )
                             }
                         },
@@ -624,7 +630,7 @@ fun DuplicatesDialog(
                     onClick = { pendingConfirm = toDelete },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = StitchColors.Error)
-                ) { Text("Delete (${toDelete.size})") }
+                ) { Text("Recycle Bin (${toDelete.size})") }
             } else {
                 Button(onClick = onDismiss, shape = CircleShape) { Text("Close") }
             }
@@ -638,8 +644,9 @@ fun DuplicatesDialog(
 
     if (pendingConfirm != null) {
         ConfirmDeleteDialog(
-            title = "Delete ${pendingConfirm!!.size} screenshot${if (pendingConfirm!!.size == 1) "" else "s"}?",
-            message = "Selected screenshots will be permanently deleted from your phone.",
+            title = "Move ${pendingConfirm!!.size} image${if (pendingConfirm!!.size == 1) "" else "s"} to Recycle Bin?",
+            message = "Selected images will be moved to your phone's Recycle Bin and will not be permanently deleted.",
+            confirmLabel = "Move to Recycle Bin",
             onConfirm = {
                 onRequestDelete(pendingConfirm!!)
                 onDismiss()

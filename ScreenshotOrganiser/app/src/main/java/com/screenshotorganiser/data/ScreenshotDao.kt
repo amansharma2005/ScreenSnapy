@@ -25,7 +25,28 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots ORDER BY dateAddedSeconds DESC")
     suspend fun getAllOnce(): List<ScreenshotEntity>
 
-    @Query("SELECT * FROM screenshots WHERE processingStatus != 'DONE' OR (:cloudEnabled = 1 AND cloudEnriched = 0) ORDER BY dateAddedSeconds DESC")
+    @Query("SELECT uri FROM screenshots")
+    suspend fun getAllUris(): List<String>
+
+    @Query("SELECT cloudEnriched FROM screenshots WHERE uri = :uri LIMIT 1")
+    suspend fun isCloudEnriched(uri: String): Boolean?
+
+    @Query("SELECT * FROM screenshots WHERE cleanStatus = 'UNREVIEWED' ORDER BY dateTakenMillis DESC, dateAddedSeconds DESC")
+    fun observeSnapCleanQueue(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE cleanStatus = 'PENDING_DELETE' ORDER BY dateTakenMillis DESC, dateAddedSeconds DESC")
+    fun observePendingDeletion(): Flow<List<ScreenshotEntity>>
+
+    @Query("UPDATE screenshots SET cleanStatus = :status WHERE uri = :uri")
+    suspend fun setCleanStatus(uri: String, status: String)
+
+    @Query("UPDATE screenshots SET cleanStatus = 'UNREVIEWED' WHERE cleanStatus = 'KEPT'")
+    suspend fun resetKeptForReview()
+
+    @Query("UPDATE screenshots SET imageType = :imageType, dateTakenMillis = CASE WHEN :dateTakenMillis > 0 THEN :dateTakenMillis ELSE dateTakenMillis END, fileSizeBytes = CASE WHEN :fileSizeBytes > 0 THEN :fileSizeBytes ELSE fileSizeBytes END, mimeType = :mimeType WHERE uri = :uri")
+    suspend fun updateMediaMetadata(uri: String, imageType: String, dateTakenMillis: Long, fileSizeBytes: Long, mimeType: String)
+
+    @Query("SELECT * FROM screenshots WHERE processingStatus != 'DONE' OR (:cloudEnabled = 1 AND cloudEnriched = 0 AND imageType IN ('Screenshot', 'WhatsApp Screenshot')) ORDER BY dateAddedSeconds DESC")
     suspend fun getPendingAnalysis(cloudEnabled: Boolean): List<ScreenshotEntity>
 
     @Query("SELECT * FROM screenshots WHERE sha256 = :sha256 AND cloudEnriched = 1 AND uri != :excludeUri LIMIT 1")
@@ -63,7 +84,8 @@ interface ScreenshotDao {
             pHash = :pHash,
             cloudEnriched = :cloudEnriched,
             analyzedAtMillis = :analyzedAtMillis,
-            searchKeywords = :searchKeywords
+            searchKeywords = :searchKeywords,
+            imageType = :imageType
         WHERE uri = :uri
     """)
     suspend fun updateAnalysis(
@@ -82,7 +104,8 @@ interface ScreenshotDao {
         pHash: Long?,
         cloudEnriched: Boolean,
         analyzedAtMillis: Long,
-        searchKeywords: String
+        searchKeywords: String,
+        imageType: String
     )
 
     @Query("UPDATE screenshots SET processingStatus = 'FAILED' WHERE uri = :uri")
@@ -125,6 +148,9 @@ interface ScreenshotDao {
 
     @Query("SELECT COUNT(*) FROM screenshots")
     suspend fun count(): Int
+
+    @Query("SELECT COUNT(*) FROM screenshots WHERE cloudEnriched = 0 AND imageType IN ('Screenshot', 'WhatsApp Screenshot')")
+    fun observeQueuedCloudCount(): Flow<Int>
 }
 
 @Dao

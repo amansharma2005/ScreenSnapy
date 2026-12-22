@@ -37,7 +37,12 @@ data class ScreenshotEntity(
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB)
     val visualEmbedding: ByteArray? = null,
     val analyzedAtMillis: Long = 0L,
-    val searchKeywords: String = ""
+    val searchKeywords: String = "",
+    val imageType: String = "Screenshot",
+    val dateTakenMillis: Long = 0L,
+    val fileSizeBytes: Long = 0L,
+    val mimeType: String = "",
+    val cleanStatus: String = "UNREVIEWED" // UNREVIEWED, KEPT, PENDING_DELETE
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -69,7 +74,12 @@ data class ScreenshotEntity(
             needsReview == other.needsReview &&
             visualEmbedding.contentEquals(other.visualEmbedding) &&
             analyzedAtMillis == other.analyzedAtMillis &&
-            searchKeywords == other.searchKeywords
+            searchKeywords == other.searchKeywords &&
+            imageType == other.imageType &&
+            dateTakenMillis == other.dateTakenMillis &&
+            fileSizeBytes == other.fileSizeBytes &&
+            mimeType == other.mimeType &&
+            cleanStatus == other.cleanStatus
     }
 
     override fun hashCode(): Int {

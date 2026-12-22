@@ -4,6 +4,7 @@ import com.screenshotorganiser.ai.DuplicateDetector
 import com.screenshotorganiser.ai.ParsedQueryFilters
 import com.screenshotorganiser.ai.ScreenshotIntelligence
 import com.screenshotorganiser.ai.VisualSimilarityEngine
+import com.screenshotorganiser.data.ImageTypeClassifier
 import com.screenshotorganiser.data.ScreenshotEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -181,6 +182,46 @@ class ScreenshotIntelligenceTest {
         assertEquals(2, groups.size)
         assertEquals("Exact duplicate", groups[0].reason)
         assertEquals("Visually similar", groups[1].reason)
+    }
+
+    @Test
+    fun imageTypeClassifierSeparatesGallerySourcesWithoutGuessing() {
+        assertEquals("Screenshot", ImageTypeClassifier.classify("Pictures/Screenshots/", "Screenshot_20261221.png"))
+        assertEquals(
+            "WhatsApp Screenshot",
+            ImageTypeClassifier.classify("Pictures/Screenshots/", "Screenshot_whatsapp_chat.png", sourceApp = "WhatsApp")
+        )
+        assertEquals(
+            "WhatsApp Image",
+            ImageTypeClassifier.classify("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/", "IMG-20261212-WA0004.jpg")
+        )
+        assertEquals("Instagram Image", ImageTypeClassifier.classify("Pictures/Instagram/", "IMG_20261210.jpg"))
+        assertEquals("Telegram Image", ImageTypeClassifier.classify("Pictures/Telegram/", "photo_1.jpg"))
+        assertEquals("Downloaded Image", ImageTypeClassifier.classify("Download/", "brochure.png"))
+        assertEquals("Camera Photo", ImageTypeClassifier.classify("DCIM/Camera/", "PXL_20261212_101010.jpg"))
+        assertEquals("Camera Photo", ImageTypeClassifier.classify("Pictures/", "IMG_20261222_145859_1.jpg"))
+        assertEquals("Document Image", ImageTypeClassifier.classify("Pictures/CamScanner/", "scan_01.jpg"))
+        assertEquals("Other Image", ImageTypeClassifier.classify("Pictures/Misc/", "random_image.jpg"))
+
+        // Only actual screenshots may ever be uploaded to Gemini Cloud
+        assertEquals(setOf("Screenshot", "WhatsApp Screenshot"), ImageTypeClassifier.CLOUD_ELIGIBLE_TYPES)
+    }
+
+    @Test
+    fun imageDateAndStorageHelpersUseReliableTimestampsOnly() {
+        val taken = 1_797_033_600_000L // Dec 2026 in millis
+        val modified = 1_796_000_000L
+        val added = 1_795_000_000L
+
+        assertEquals(taken, ImageTypeClassifier.resolveCaptureTimestampMillis(taken, modified, added))
+        assertEquals(modified * 1000L, ImageTypeClassifier.resolveCaptureTimestampMillis(0L, modified, added))
+        assertEquals(added * 1000L, ImageTypeClassifier.resolveCaptureTimestampMillis(0L, 0L, added))
+        assertEquals(0L, ImageTypeClassifier.resolveCaptureTimestampMillis(0L, 0L, 0L))
+
+        assertEquals("Date unavailable", ImageTypeClassifier.formatCaptureDate(0L, 0L))
+        assertTrue(ImageTypeClassifier.formatCaptureDate(taken).contains("2026"))
+        assertEquals("2.5 MB", ImageTypeClassifier.formatStorageSize((2.5 * 1024 * 1024).toLong()))
+        assertEquals("0 KB", ImageTypeClassifier.formatStorageSize(0L))
     }
 }
 

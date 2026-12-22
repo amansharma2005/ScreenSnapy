@@ -47,7 +47,7 @@ CATEGORIES = [
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 BACKUP_MODEL = os.getenv("GEMINI_BACKUP_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
-MAX_DAILY_REQUESTS = int(os.getenv("MAX_DAILY_REQUESTS", "500"))
+MAX_DAILY_REQUESTS = int(os.getenv("MAX_DAILY_REQUESTS", "0"))  # 0 = unlimited (uses full Gemini API quota)
 GATEWAY_TOKEN = os.getenv("GATEWAY_API_TOKEN", "").strip()
 
 # In-memory daily quota counter and SHA-256 dedup cache
@@ -131,7 +131,7 @@ def _consume_quota():
     if today != _quota_day:
         _quota_day = today
         _quota_used = 0
-    if _quota_used >= MAX_DAILY_REQUESTS:
+    if MAX_DAILY_REQUESTS > 0 and _quota_used >= MAX_DAILY_REQUESTS:
         raise HTTPException(status_code=429, detail=f"Daily budget limit reached ({MAX_DAILY_REQUESTS} requests)")
     _quota_used += 1
 
@@ -242,7 +242,7 @@ def health(x_gateway_token: Optional[str] = Header(default=None)):
         "provider": "gemini" if has_gemini else "local-fallback",
         "model": DEFAULT_MODEL if has_gemini else "local-fallback",
         "quota_used": _quota_used,
-        "quota_limit": MAX_DAILY_REQUESTS,
+        "quota_limit": MAX_DAILY_REQUESTS if MAX_DAILY_REQUESTS > 0 else "unlimited",
     }
 
 
