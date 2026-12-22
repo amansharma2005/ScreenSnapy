@@ -13,7 +13,7 @@ object DatabaseProvider {
                 AppDatabase::class.java,
                 "screenshot-organiser.db"
             )
-                .addMigrations(AppDatabase.MIGRATION_2_3)
+                .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
                 .build()
                 .also { INSTANCE = it }
         }

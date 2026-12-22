@@ -35,7 +35,9 @@ data class ScreenshotEntity(
     val confidence: Float = 0f,
     val needsReview: Boolean = false,
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB)
-    val visualEmbedding: ByteArray? = null
+    val visualEmbedding: ByteArray? = null,
+    val analyzedAtMillis: Long = 0L,
+    val searchKeywords: String = ""
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -65,7 +67,9 @@ data class ScreenshotEntity(
             contentType == other.contentType &&
             confidence == other.confidence &&
             needsReview == other.needsReview &&
-            visualEmbedding.contentEquals(other.visualEmbedding)
+            visualEmbedding.contentEquals(other.visualEmbedding) &&
+            analyzedAtMillis == other.analyzedAtMillis &&
+            searchKeywords == other.searchKeywords
     }
 
     override fun hashCode(): Int {
@@ -93,7 +97,8 @@ data class ScreenshotFtsEntity(
     val extractedInfo: String,
     val notes: String,
     val sourceApp: String,
-    val contentType: String
+    val contentType: String,
+    val searchKeywords: String
 )
 
 @Entity(tableName = "collections")

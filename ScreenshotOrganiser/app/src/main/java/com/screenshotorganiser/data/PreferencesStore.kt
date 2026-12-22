@@ -38,5 +38,9 @@ class PreferencesStore(context: Context) {
     var indexingPaused: Boolean
         get() = prefs.getBoolean("indexing_paused", false)
         set(value) = prefs.edit().putBoolean("indexing_paused", value).apply()
+
+    var wifiOnlyCloud: Boolean
+        get() = prefs.getBoolean("wifi_only_cloud", true)
+        set(value) = prefs.edit().putBoolean("wifi_only_cloud", value).apply()
 }
 

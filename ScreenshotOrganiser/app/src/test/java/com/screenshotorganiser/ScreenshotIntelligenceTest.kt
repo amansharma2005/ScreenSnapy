@@ -1,6 +1,7 @@
 package com.screenshotorganiser
 
 import com.screenshotorganiser.ai.DuplicateDetector
+import com.screenshotorganiser.ai.ParsedQueryFilters
 import com.screenshotorganiser.ai.ScreenshotIntelligence
 import com.screenshotorganiser.ai.VisualSimilarityEngine
 import com.screenshotorganiser.data.ScreenshotEntity
@@ -46,20 +47,54 @@ class ScreenshotIntelligenceTest {
     }
 
     @Test
-    fun visualSimilarityRanksMatchesAndEnforcesModelVersion() {
-        val v1 = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(0.9f, 0.1f, 0.0f, 0.2f))
-        val vNear = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(0.88f, 0.14f, 0.01f, 0.19f))
-        val vFar = VisualSimilarityEngine.quantizeUnitVector(floatArrayOf(-0.2f, 0.1f, 0.95f, -0.1f))
+    fun visualSimilarityMatchesExactAndPerceptuallySimilarOnly() {
+        val target = ScreenshotEntity("u1", "a.png", 1, null, 100, 100, sha256 = "aaa", pHash = 0x0F0F0F0FL)
+        val exact = ScreenshotEntity("u2", "b.png", 2, null, 100, 100, sha256 = "aaa", pHash = 0x0F0F0F0FL)
+        val similar = ScreenshotEntity("u3", "c.png", 3, null, 100, 100, sha256 = "bbb", pHash = 0x0F0F0F0EL) // 1 bit diff
+        val different = ScreenshotEntity("u4", "d.png", 4, null, 100, 100, sha256 = "ccc", pHash = 0xF0F0F0F0L) // 32 bits diff
 
-        val target = ScreenshotEntity("u1", "a.png", 1, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = v1)
-        val near = ScreenshotEntity("u2", "b.png", 2, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = vNear)
-        val far = ScreenshotEntity("u3", "c.png", 3, null, 100, 100, modelVersion = "mv4_v1", visualEmbedding = vFar)
-        val wrongVer = ScreenshotEntity("u4", "d.png", 4, null, 100, 100, modelVersion = "old_v0", visualEmbedding = v1)
+        val matches = VisualSimilarityEngine.findSimilar(target, listOf(target, exact, similar, different))
+        assertEquals(2, matches.size)
+        assertEquals("u2", matches[0].item.uri)
+        assertEquals("u3", matches[1].item.uri)
+    }
 
-        val matches = VisualSimilarityEngine.findSimilar(target, listOf(target, near, far, wrongVer), minSimilarity = 0.75f)
-        assertEquals(1, matches.size)
-        assertEquals("u2", matches.first().item.uri)
-        assertTrue(matches.first().similarity > 0.95f)
+    @Test
+    fun structuredGeminiFiltersRankLocalScreenshots() {
+        val now = 1_700_000_000L
+        val blueLaptop = ScreenshotEntity(
+            uri = "u_laptop",
+            displayName = "shot1.png",
+            dateAddedSeconds = now - 86_400L,
+            relativePath = null,
+            width = 1080,
+            height = 2400,
+            category = "Shopping",
+            sourceApp = "Amazon",
+            extractedInfo = "Amount: ₹54,999",
+            searchKeywords = "blue laptop, ultrabook, electronics"
+        )
+        val oldPayment = ScreenshotEntity(
+            uri = "u_pay",
+            displayName = "shot2.png",
+            dateAddedSeconds = now - 86_400L * 40,
+            relativePath = null,
+            width = 1080,
+            height = 2400,
+            category = "Payments",
+            extractedInfo = "Amount: ₹2,500"
+        )
+        val filters = ParsedQueryFilters(
+            categories = listOf("Shopping"),
+            keywords = listOf("blue", "laptop"),
+            sourceApp = "Amazon",
+            maxPrice = 60_000.0,
+            minPrice = null,
+            dateRangeDays = 7
+        )
+        val ranked = ScreenshotIntelligence.applyStructuredFilters(filters, listOf(blueLaptop, oldPayment), nowEpochSeconds = now)
+        assertEquals(1, ranked.size)
+        assertEquals("u_laptop", ranked.first().item.uri)
     }
 
     @Test

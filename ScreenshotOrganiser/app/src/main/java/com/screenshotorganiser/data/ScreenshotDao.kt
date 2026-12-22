@@ -25,11 +25,14 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots ORDER BY dateAddedSeconds DESC")
     suspend fun getAllOnce(): List<ScreenshotEntity>
 
-    @Query("SELECT * FROM screenshots WHERE processingStatus != 'DONE' OR modelVersion != :targetModelVersion ORDER BY dateAddedSeconds DESC")
-    suspend fun getPendingAnalysis(targetModelVersion: String): List<ScreenshotEntity>
+    @Query("SELECT * FROM screenshots WHERE processingStatus != 'DONE' OR (:cloudEnabled = 1 AND cloudEnriched = 0) ORDER BY dateAddedSeconds DESC")
+    suspend fun getPendingAnalysis(cloudEnabled: Boolean): List<ScreenshotEntity>
 
-    @Query("SELECT * FROM screenshots WHERE visualEmbedding IS NOT NULL AND modelVersion = :modelVersion AND uri != :excludeUri")
-    suspend fun getCandidatesForVisualSimilarity(modelVersion: String, excludeUri: String): List<ScreenshotEntity>
+    @Query("SELECT * FROM screenshots WHERE sha256 = :sha256 AND cloudEnriched = 1 AND uri != :excludeUri LIMIT 1")
+    suspend fun findAnalyzedBySha256(sha256: String, excludeUri: String): ScreenshotEntity?
+
+    @Query("SELECT * FROM screenshots WHERE uri != :excludeUri")
+    suspend fun getOtherScreenshots(excludeUri: String): List<ScreenshotEntity>
 
     @Query("""
         SELECT screenshots.* FROM screenshots
@@ -58,7 +61,9 @@ interface ScreenshotDao {
             needsReview = CASE WHEN userCorrected = 1 THEN 0 ELSE :needsReview END,
             sha256 = :sha256,
             pHash = :pHash,
-            visualEmbedding = :visualEmbedding
+            cloudEnriched = :cloudEnriched,
+            analyzedAtMillis = :analyzedAtMillis,
+            searchKeywords = :searchKeywords
         WHERE uri = :uri
     """)
     suspend fun updateAnalysis(
@@ -75,7 +80,9 @@ interface ScreenshotDao {
         needsReview: Boolean,
         sha256: String,
         pHash: Long?,
-        visualEmbedding: ByteArray?
+        cloudEnriched: Boolean,
+        analyzedAtMillis: Long,
+        searchKeywords: String
     )
 
     @Query("UPDATE screenshots SET processingStatus = 'FAILED' WHERE uri = :uri")

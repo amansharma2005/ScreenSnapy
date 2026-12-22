@@ -385,6 +385,7 @@ fun SettingsDialog(
 ) {
     val scope = rememberCoroutineScope()
     var cloudEnabled by remember { mutableStateOf(prefs.cloudAiEnabled) }
+    var wifiOnly by remember { mutableStateOf(prefs.wifiOnlyCloud) }
     var serverUrl by remember { mutableStateOf(prefs.cloudServerUrl) }
     var autoScan by remember { mutableStateOf(prefs.autoScanEnabled) }
     var indexingPaused by remember { mutableStateOf(prefs.indexingPaused) }
@@ -450,6 +451,18 @@ fun SettingsDialog(
                 }
 
                 if (cloudEnabled) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Wi-Fi only", style = MaterialTheme.typography.titleSmall)
+                            Text("Avoid using mobile data for uploads", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = wifiOnly, onCheckedChange = {
+                            wifiOnly = it
+                            prefs.wifiOnlyCloud = it
+                            onAutoScanChanged(autoScan)
+                            onPrefsChanged()
+                        })
+                    }
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = {

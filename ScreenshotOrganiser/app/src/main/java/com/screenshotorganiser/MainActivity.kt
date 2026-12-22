@@ -242,22 +242,24 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
         } else {
             isSearching = true
             searchResults = withContext(Dispatchers.IO) {
-                if (cloudEnabled && cloudUrl.isNotBlank()) {
-                    val candidates = screenshots.map { s ->
-                        s.uri to listOf(s.category, s.sourceApp, s.contentType, s.tags, s.ocrText).joinToString(" ")
-                    }
-                    val cloudRes = CloudAiClient.smartSearch(cloudUrl, searchQuery, candidates).getOrNull()
-                    if (!cloudRes.isNullOrEmpty()) {
-                        val byUri = screenshots.associateBy { it.uri }
-                        val mapped = cloudRes.mapNotNull { (u, sc) -> byUri[u]?.let { ScoredScreenshot(it, sc) } }
-                        if (mapped.isNotEmpty()) return@withContext mapped
-                    }
-                }
+                // 1. Run fast local database search first
                 val fts = ScreenshotIntelligence.buildFtsQuery(searchQuery)
                 val ftsMatches = if (fts.isNotEmpty()) {
                     runCatching { dao.searchFts(fts).map { it.uri }.toSet() }.getOrDefault(emptySet())
                 } else emptySet()
-                ScreenshotIntelligence.hybridSearch(searchQuery, screenshots, ftsMatches)
+                val localResults = ScreenshotIntelligence.hybridSearch(searchQuery, screenshots, ftsMatches)
+
+                // 2. Only invoke Gemini query-to-filters when advanced/multilingual understanding is needed
+                if (cloudEnabled && cloudUrl.isNotBlank() &&
+                    ScreenshotIntelligence.needsCloudQueryParsing(searchQuery, localResults.size)
+                ) {
+                    val parsed = CloudAiClient.parseQuery(cloudUrl, searchQuery).getOrNull()
+                    if (parsed != null) {
+                        val cloudFiltered = ScreenshotIntelligence.applyStructuredFilters(parsed, screenshots)
+                        if (cloudFiltered.isNotEmpty()) return@withContext cloudFiltered
+                    }
+                }
+                localResults
             }
             isSearching = false
         }
@@ -391,14 +393,11 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                     val target = selectedScreenshot
                     scope.launch {
                         val candidates = withContext(Dispatchers.IO) {
-                            if (target.modelVersion.isNotBlank()) {
-                                dao.getCandidatesForVisualSimilarity(target.modelVersion, target.uri)
-                            } else emptyList()
+                            dao.getOtherScreenshots(target.uri)
                         }
                         similarMatches = VisualSimilarityEngine.findSimilar(
                             target = target,
-                            candidates = candidates,
-                            minSimilarity = visualThreshold
+                            candidates = candidates
                         )
                     }
                 },
@@ -422,19 +421,37 @@ private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
                     pendingDeleteScreenshot = selectedScreenshot
                 },
                 onCloudEnrich = {
-                    val res = CloudAiClient.enrich(cloudUrl, selectedScreenshot.ocrText, selectedScreenshot.displayName)
+                    val res = CloudAiClient.analyzeImage(
+                        context = context,
+                        baseUrl = cloudUrl,
+                        uriString = selectedScreenshot.uri,
+                        displayName = selectedScreenshot.displayName,
+                        sha256 = selectedScreenshot.sha256,
+                        ocrHint = selectedScreenshot.ocrText
+                    )
                     res.fold(
-                        onSuccess = { enriched ->
+                        onSuccess = { g ->
                             withContext(Dispatchers.IO) {
-                                dao.updateCloudEnrichment(
+                                dao.updateAnalysis(
                                     uri = selectedScreenshot.uri,
-                                    category = enriched.category,
-                                    tags = enriched.tags,
-                                    description = enriched.description,
-                                    extractedInfo = enriched.extractedInfo
+                                    ocrText = g.ocrText,
+                                    modelVersion = g.modelVersion,
+                                    category = g.category,
+                                    tags = g.tags,
+                                    description = g.description,
+                                    extractedInfo = g.extractedInfo,
+                                    sourceApp = g.sourceApp,
+                                    contentType = g.contentType,
+                                    confidence = g.confidence,
+                                    needsReview = g.needsReview,
+                                    sha256 = selectedScreenshot.sha256,
+                                    pHash = selectedScreenshot.pHash,
+                                    cloudEnriched = true,
+                                    analyzedAtMillis = System.currentTimeMillis(),
+                                    searchKeywords = g.searchKeywords
                                 )
                             }
-                            "Updated to ${enriched.category}"
+                            "Updated to ${g.category}"
                         },
                         onFailure = { "Could not connect to cloud" }
                     )

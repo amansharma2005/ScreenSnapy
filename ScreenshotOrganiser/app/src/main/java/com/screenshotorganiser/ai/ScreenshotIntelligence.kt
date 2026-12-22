@@ -151,8 +151,7 @@ object ScreenshotIntelligence {
     fun analyze(
         ocrText: String,
         displayName: String,
-        relativePath: String? = null,
-        visualSignals: VisualSignals? = null
+        relativePath: String? = null
     ): AnalysisResult {
         val combined = listOfNotNull(displayName, relativePath, ocrText).joinToString("\n").lowercase()
         val sourceApp = detectSourceApp(combined)
@@ -180,19 +179,6 @@ object ScreenshotIntelligence {
         val substantiveBest = scores.filterKeys { it != "Social Media" }.maxByOrNull { it.value }
         if (substantiveBest != null && substantiveBest.value >= 2f && scores.containsKey("Social Media")) {
             scores["Social Media"] = (scores["Social Media"] ?: 0f) * 0.35f
-        }
-
-        // Visual signals provide gentle tie-breaking / confidence boost (never replace missing text with fake certainty)
-        if (visualSignals != null) {
-            if (visualSignals.darkPixelRatio > 0.55f && scores.containsKey("Programming")) {
-                scores["Programming"] = (scores["Programming"] ?: 0f) + 1.5f
-            }
-            if (visualSignals.brightBackgroundRatio > 0.55f && scores.containsKey("Documents")) {
-                scores["Documents"] = (scores["Documents"] ?: 0f) + 1.0f
-            }
-            if (visualSignals.colorfulPixelRatio > 0.30f && (scores.containsKey("Shopping") || isAd)) {
-                scores["Shopping"] = (scores["Shopping"] ?: 0f) + 1.0f
-            }
         }
 
         if (isAd && (amountRegex.containsMatchIn(ocrText) || combined.contains("off") || combined.contains("shop"))) {
@@ -327,6 +313,7 @@ object ScreenshotIntelligence {
                 item.sourceApp,
                 item.contentType,
                 item.tags,
+                item.searchKeywords,
                 item.description,
                 item.extractedInfo,
                 item.notes,
@@ -351,6 +338,60 @@ object ScreenshotIntelligence {
             }
 
             if (score >= 0.14) ScoredScreenshot(item, score) else null
+        }.sortedByDescending { it.score }
+    }
+
+    /**
+     * Decides whether a query needs Gemini query-to-filter understanding or if local search is sufficient.
+     */
+    fun needsCloudQueryParsing(query: String, localResultCount: Int): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.length < 3) return false
+        val hasNonAscii = trimmed.any { it.code > 127 }
+        val wordCount = trimmed.split(Regex("""\s+""")).size
+        return localResultCount < 2 || hasNonAscii || wordCount >= 3
+    }
+
+    /**
+     * Executes structured filters returned by Gemini /parse-query locally against Room screenshots.
+     */
+    fun applyStructuredFilters(
+        filters: ParsedQueryFilters,
+        allItems: List<ScreenshotEntity>,
+        nowEpochSeconds: Long = System.currentTimeMillis() / 1000L
+    ): List<ScoredScreenshot> {
+        val catSet = filters.categories.map { it.lowercase() }.toSet()
+        val kwTokens = filters.keywords.flatMap { tokenize(it) }.distinct()
+        val minEpoch = filters.dateRangeDays?.let { nowEpochSeconds - it * 86_400L }
+
+        return allItems.mapNotNull { item ->
+            if (minEpoch != null && item.dateAddedSeconds > 0 && item.dateAddedSeconds < minEpoch) {
+                return@mapNotNull null
+            }
+            val docLower = listOf(
+                item.displayName, item.category, item.sourceApp, item.contentType,
+                item.tags, item.searchKeywords, item.description, item.extractedInfo, item.ocrText
+            ).joinToString(" ").lowercase()
+
+            var score = 0.0
+            if (catSet.isNotEmpty() && item.category.lowercase() in catSet) score += 0.45
+            if (!filters.sourceApp.isNullOrBlank() && item.sourceApp.equals(filters.sourceApp, ignoreCase = true)) {
+                score += 0.30
+            }
+            if (kwTokens.isNotEmpty()) {
+                val hits = kwTokens.count { docLower.contains(it) }
+                score += 0.65 * (hits.toDouble() / kwTokens.size)
+            }
+            if (filters.maxPrice != null || filters.minPrice != null) {
+                val amt = amountRegex.find("${item.extractedInfo} ${item.ocrText}")?.value
+                    ?.replace(Regex("""[^\d.]"""), "")?.toDoubleOrNull()
+                if (amt != null) {
+                    val withinMax = filters.maxPrice == null || amt <= filters.maxPrice
+                    val withinMin = filters.minPrice == null || amt >= filters.minPrice
+                    if (withinMax && withinMin) score += 0.35 else score -= 0.25
+                }
+            }
+            if (score >= 0.22) ScoredScreenshot(item, score) else null
         }.sortedByDescending { it.score }
     }
 
