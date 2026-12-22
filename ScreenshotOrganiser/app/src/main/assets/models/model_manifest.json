@@ -1,5 +1,5 @@
 {
-  "model_version": "mobilenetv4_conv_s_features_int8_v1",
+  "model_version": "mobilenetv4_conv_s_features_int8_v2",
   "file_name": "mobilenetv4_conv_s_features_int8.onnx",
   "sha256": "f516afa4358cf1e657db138cc5c7bfb76b7985f940d7695bae2c941766ed4e16",
   "size_bytes": 2682728,

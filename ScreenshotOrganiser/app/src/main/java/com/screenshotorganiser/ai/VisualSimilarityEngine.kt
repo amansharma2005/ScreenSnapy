@@ -1,6 +1,7 @@
 package com.screenshotorganiser.ai
 
 import com.screenshotorganiser.data.ScreenshotEntity
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -11,27 +12,36 @@ data class VisualMatch(
 
 /**
  * Compact binary visual embedding storage & cosine similarity retrieval.
- * Stores L2-normalized feature vectors as signed INT8 ByteArray (~1.25 KB for 1280-dim MobileNetV4)
- * instead of verbose strings, keeping Room & RAM usage tiny on 2 GB devices.
+ * Mean-centers ReLU feature vectors before L2-normalization (Pearson correlation) so
+ * unrelated screenshots score near 0 instead of falsely clustering around 0.75-0.85,
+ * and cross-checks perceptual hash distance to prevent matching visually different images.
  */
 object VisualSimilarityEngine {
     fun quantizeUnitVector(raw: FloatArray): ByteArray {
         if (raw.isEmpty()) return ByteArray(0)
+
+        var mean = 0.0
+        for (v in raw) mean += v
+        mean /= raw.size
+
         var sumSq = 0.0
-        for (v in raw) sumSq += v * v
+        val centered = FloatArray(raw.size) { i ->
+            val c = (raw[i] - mean).toFloat()
+            sumSq += c * c
+            c
+        }
         val norm = sqrt(sumSq).toFloat()
         if (norm <= 1e-8f) return ByteArray(raw.size)
 
-        // Find max abs of normalized vector to maximize INT8 dynamic range; cosine similarity is scale-invariant
         var maxAbs = 0f
-        for (v in raw) {
-            val a = kotlin.math.abs(v / norm)
+        for (c in centered) {
+            val a = abs(c / norm)
             if (a > maxAbs) maxAbs = a
         }
         val scale = if (maxAbs > 1e-8f) 127f / maxAbs else 127f
 
-        return ByteArray(raw.size) { i ->
-            ((raw[i] / norm) * scale).roundToInt().coerceIn(-127, 127).toByte()
+        return ByteArray(centered.size) { i ->
+            ((centered[i] / norm) * scale).roundToInt().coerceIn(-127, 127).toByte()
         }
     }
 
@@ -54,11 +64,12 @@ object VisualSimilarityEngine {
 
     /**
      * Ranks visually similar screenshots strictly within the same embedding model version.
+     * Combines centered MobileNetV4 cosine similarity with perceptual dHash layout verification.
      */
     fun findSimilar(
         target: ScreenshotEntity,
         candidates: List<ScreenshotEntity>,
-        minSimilarity: Float = 0.78f,
+        minSimilarity: Float = 0.62f,
         maxResults: Int = 20
     ): List<VisualMatch> {
         val targetVec = target.visualEmbedding ?: return emptyList()
@@ -70,11 +81,24 @@ object VisualSimilarityEngine {
             .mapNotNull { cand ->
                 val vec = cand.visualEmbedding ?: return@mapNotNull null
                 val sim = cosineSimilarity(targetVec, vec)
-                if (sim >= minSimilarity) VisualMatch(cand, sim) else null
+                val exactCopy = target.sha256.isNotEmpty() && target.sha256 == cand.sha256
+                val pHashDist = if (target.pHash != null && cand.pHash != null) {
+                    DuplicateDetector.hammingDistance(target.pHash, cand.pHash)
+                } else null
+
+                // Require strong visual match; if pHash is very far (> 22 bits), require very high embedding similarity (>= 0.80)
+                val passesLayoutGuard = exactCopy || pHashDist == null || pHashDist <= 22 || sim >= 0.80f
+                val effectiveScore = when {
+                    exactCopy -> 1.0f
+                    pHashDist != null && pHashDist <= 10 -> maxOf(sim, 0.90f)
+                    else -> sim
+                }
+                if (effectiveScore >= minSimilarity && passesLayoutGuard) {
+                    VisualMatch(cand, effectiveScore)
+                } else null
             }
             .sortedByDescending { it.similarity }
             .take(maxResults)
             .toList()
     }
 }
-

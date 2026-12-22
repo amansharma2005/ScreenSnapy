@@ -176,6 +176,39 @@ def _cosine(a: Counter, b: Counter) -> float:
 
 @app.post("/semantic-search")
 def semantic_search(req: SemanticSearchRequest):
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if api_key and req.query.strip() and req.items:
+        try:
+            catalog = "\n".join(
+                f"{idx}. [{item.uri}] {item.text[:260].replace(chr(10), ' ')}"
+                for idx, item in enumerate(req.items[:60])
+            )
+            prompt = (
+                "You are a multilingual screenshot search assistant. The user query may be in ANY language "
+                "(English, Hindi, Hinglish, Tamil, Spanish, etc.). Understand the user's intent and return ONLY "
+                "a JSON object: {\"results\": [{\"uri\": \"...\", \"score\": 0.95}]} ranked from most relevant "
+                "to least relevant (score 0.0 to 1.0, omit irrelevant items).\n\n"
+                f"User query: {req.query}\n\nScreenshots:\n{catalog}"
+            )
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
+            }).encode("utf-8")
+            http_req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(http_req, timeout=10) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            parsed = json.loads(raw["candidates"][0]["content"]["parts"][0]["text"])
+            valid_uris = {item.uri for item in req.items}
+            results = [
+                {"uri": r["uri"], "score": round(float(r.get("score", 0.8)), 4)}
+                for r in parsed.get("results", [])
+                if r.get("uri") in valid_uris and float(r.get("score", 0)) >= 0.25
+            ]
+            return {"results": results[:30], "provider": "gemini"}
+        except Exception:
+            pass
+
     q_vec = _tokenize(req.query)
     scored = []
     for item in req.items:
@@ -183,5 +216,5 @@ def semantic_search(req: SemanticSearchRequest):
         if score > 0:
             scored.append({"uri": item.uri, "score": round(score, 4)})
     scored.sort(key=lambda x: x["score"], reverse=True)
-    return {"results": scored[:30]}
+    return {"results": scored[:30], "provider": "local-nlp"}
 

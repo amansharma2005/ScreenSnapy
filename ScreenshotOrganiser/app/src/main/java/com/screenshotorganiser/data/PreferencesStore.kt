@@ -28,8 +28,8 @@ class PreferencesStore(context: Context) {
         set(value) = prefs.edit().putString("github_repo", value.trim().removePrefix("https://github.com/").trim('/')).apply()
 
     var visualSimilarityThreshold: Float
-        get() = prefs.getFloat("visual_similarity_threshold", 0.78f).coerceIn(0.50f, 0.98f)
-        set(value) = prefs.edit().putFloat("visual_similarity_threshold", value.coerceIn(0.50f, 0.98f)).apply()
+        get() = prefs.getFloat("visual_similarity_threshold", 0.62f).coerceIn(0.45f, 0.95f)
+        set(value) = prefs.edit().putFloat("visual_similarity_threshold", value.coerceIn(0.45f, 0.95f)).apply()
 
     var pHashDuplicateThreshold: Int
         get() = prefs.getInt("phash_duplicate_threshold", 8).coerceIn(2, 16)

@@ -1,6 +1,10 @@
 package com.screenshotorganiser.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +18,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
@@ -27,11 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.screenshotorganiser.ai.DuplicateGroup
 import com.screenshotorganiser.ai.ScoredScreenshot
 import com.screenshotorganiser.ai.ScreenshotIntelligence
@@ -79,7 +87,62 @@ fun categorySubtitle(category: String): String = when (category) {
     "Entertainment" -> "Movies, music"
     "Work" -> "Meetings, reports"
     "Personal" -> "Ideas, reminders"
-    else -> "Other captures"
+    else -> "Other screenshots"
+}
+
+@Composable
+private fun StaticTabHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(StitchColors.Surface)
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (onBack != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = StitchColors.SurfaceContainerLowest,
+                    border = StitchColors.GhostBorder,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBack)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = StitchColors.OnSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = trailing
+        )
+    }
 }
 
 @Composable
@@ -88,8 +151,11 @@ fun HomeTab(
     favourites: List<ScreenshotEntity>,
     collections: List<CollectionEntity>,
     collectionCounts: Map<Long, Int>,
+    duplicateCount: Int,
     isScanning: Boolean,
     scanMessage: String,
+    onOpenSettings: () -> Unit,
+    onOpenDuplicates: () -> Unit,
     onSubmitQuickSearch: (String) -> Unit,
     onSeeAllCategories: () -> Unit,
     onSelectCategory: (String) -> Unit,
@@ -100,361 +166,377 @@ fun HomeTab(
     onSelectScreenshot: (ScreenshotEntity) -> Unit
 ) {
     var quickQuery by remember { mutableStateOf("") }
-    val scroll = rememberScrollState()
     val latest = screenshots.firstOrNull()
     val shortcutCategories = listOf("Payments", "Programming", "Education", "Shopping", "Travel", "Documents")
     val quickSuggestions = listOf("₹2,500 payment", "Python code error", "Train ticket")
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        // AI Smart Search Bar + Suggestions + Latest Capture Hero
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize()) {
+        // Static Home Header (ONLY Home displays ScreenSnapy)
+        StaticTabHeader(
+            title = "ScreenSnapy",
+            subtitle = "Capture Anything. Find Everything."
+        ) {
+            if (duplicateCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = StitchColors.SurfaceContainerLowest,
+                    border = StitchColors.GhostBorder,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenDuplicates)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BadgedBox(badge = { Badge { Text("$duplicateCount") } }) {
+                            Icon(Icons.Outlined.FilterNone, "Duplicates", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
             Surface(
                 shape = CircleShape,
                 color = StitchColors.SurfaceContainerLowest,
                 border = StitchColors.GhostBorder,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenSettings)
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = StitchColors.OnSurfaceVariant,
+                        Icons.Outlined.Settings,
+                        contentDescription = "Settings",
+                        tint = StitchColors.OnSurface,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.weight(1f)) {
-                        if (quickQuery.isEmpty()) {
-                            Text(
-                                "Find ₹2,500 payment, Python error...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = StitchColors.OnSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = quickQuery,
-                            onValueChange = { quickQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = StitchColors.OnSurface),
-                            cursorBrush = SolidColor(StitchColors.Primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                onSubmitQuickSearch(quickQuery)
-                                quickQuery = ""
-                            }),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(StitchColors.Primary)
-                            .clickable {
-                                onSubmitQuickSearch(quickQuery)
-                                quickQuery = ""
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            contentDescription = "Search screenshots",
-                            tint = StitchColors.OnPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Suggested Natural-Language Chips
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                quickSuggestions.forEach { label ->
-                    Surface(
-                        shape = CircleShape,
-                        color = StitchColors.SurfaceContainerLowest,
-                        border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onSubmitQuickSearch(label) }
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StitchColors.OnSurface,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-
-            // Featured Latest Capture Hero Card
-            if (latest != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(224.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(StitchColors.SurfaceContainerLowest)
-                        .border(1.dp, StitchColors.OutlineVariant, RoundedCornerShape(24.dp))
-                        .clickable { onSelectScreenshot(latest) }
-                ) {
-                    AsyncImage(
-                        model = latest.uri,
-                        contentDescription = latest.displayName,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.45f to StitchColors.InverseSurface.copy(alpha = 0.35f),
-                                    1f to StitchColors.InverseSurface.copy(alpha = 0.90f)
-                                )
-                            )
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = StitchColors.InverseSurface.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            "Latest capture",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StitchColors.InverseOnSurface,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                latest.displayName.substringBeforeLast('.'),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = StitchColors.InverseOnSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                listOfNotNull(
-                                    latest.extractedInfo.ifBlank { latest.category },
-                                    formatFullDate(latest.dateAddedSeconds).ifBlank { null }
-                                ).joinToString(" • "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StitchColors.InverseOnSurface.copy(alpha = 0.85f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(StitchColors.SurfaceContainerLowest),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Outlined.ArrowForward,
-                                contentDescription = "Open latest screenshot",
-                                tint = StitchColors.OnSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = StitchColors.SurfaceContainerLowest,
-                    border = StitchColors.GhostBorder,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(StitchColors.SurfaceContainerLow),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Outlined.Image, null, tint = StitchColors.OnSurface)
-                        }
-                        Text("No screenshots found yet", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (isScanning) scanMessage else "Take a screenshot on this device, then tap Scan now.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StitchColors.OnSurfaceVariant
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = onRefresh,
-                            enabled = !isScanning,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = StitchColors.Primary,
-                                contentColor = StitchColors.OnPrimary
-                            )
-                        ) {
-                            Text(if (isScanning) "Scanning…" else "Scan now")
-                        }
-                    }
                 }
             }
         }
 
-        // Category Shortcuts
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionHeader("Categories", actionLabel = "See all", onAction = onSeeAllCategories)
-            Row(
+        ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                shortcutCategories.forEach { cat ->
+                // Search Bar + Quick Prompts + Latest Hero
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(
                         shape = CircleShape,
                         color = StitchColors.SurfaceContainerLowest,
                         border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onSelectCategory(cat) }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                categoryIcon(cat),
+                                Icons.Outlined.Search,
                                 contentDescription = null,
-                                tint = StitchColors.Primary,
-                                modifier = Modifier.size(18.dp)
+                                tint = StitchColors.OnSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text(cat, style = MaterialTheme.typography.labelLarge, color = StitchColors.OnSurface)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (quickQuery.isEmpty()) {
+                                    Text(
+                                        "Find payment, ticket, product...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = StitchColors.OnSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = quickQuery,
+                                    onValueChange = { quickQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = StitchColors.OnSurface),
+                                    cursorBrush = SolidColor(StitchColors.Primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = {
+                                        onSubmitQuickSearch(quickQuery)
+                                        quickQuery = ""
+                                    }),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(StitchColors.Primary)
+                                    .clickable {
+                                        onSubmitQuickSearch(quickQuery)
+                                        quickQuery = ""
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedThreeStarIcon(tint = StitchColors.OnPrimary, size = 20.dp)
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        quickSuggestions.forEach { label ->
+                            Surface(
+                                shape = CircleShape,
+                                color = StitchColors.SurfaceContainerLowest,
+                                border = StitchColors.GhostBorder,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSubmitQuickSearch(label) }
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StitchColors.OnSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (latest != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(224.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(StitchColors.SurfaceContainerLowest)
+                                .border(1.dp, StitchColors.OutlineVariant, RoundedCornerShape(24.dp))
+                                .clickable { onSelectScreenshot(latest) }
+                        ) {
+                            FadeInAsyncImage(
+                                uri = latest.uri,
+                                contentDescription = latest.displayName,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.45f to StitchColors.InverseSurface.copy(alpha = 0.35f),
+                                            1f to StitchColors.InverseSurface.copy(alpha = 0.90f)
+                                        )
+                                    )
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = StitchColors.InverseSurface.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    "Latest screenshot",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StitchColors.InverseOnSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        latest.category,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = StitchColors.InverseOnSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        formatFullDate(latest.dateAddedSeconds),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StitchColors.InverseOnSurface.copy(alpha = 0.85f),
+                                        maxLines = 1
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(StitchColors.SurfaceContainerLowest),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = "Open",
+                                        tint = StitchColors.OnSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = StitchColors.SurfaceContainerLowest,
+                            border = StitchColors.GhostBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(StitchColors.SurfaceContainerLow),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.Image, null, tint = StitchColors.OnSurface)
+                                }
+                                Text("No screenshots yet", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (isScanning) scanMessage else "Take a screenshot on your phone, then tap Scan now.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StitchColors.OnSurfaceVariant
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = onRefresh,
+                                    enabled = !isScanning,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = StitchColors.Primary,
+                                        contentColor = StitchColors.OnPrimary
+                                    )
+                                ) {
+                                    Text(if (isScanning) "Scanning…" else "Scan now")
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        // Recently Added (2-column grid)
-        if (screenshots.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader(
-                    title = "Recently added",
-                    subtitle = scanMessage,
-                    actionLabel = if (isScanning) "Scanning…" else "Scan now",
-                    onAction = onRefresh
-                )
-                TwoColumnGrid(screenshots.take(8)) { item ->
-                    StitchScreenshotCard(item = item, onClick = { onSelectScreenshot(item) })
-                }
-            }
-        }
-
-        // Favourites Horizontal Carousel
-        if (favourites.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("Favourites", actionLabel = "See all", onAction = onSeeAllFavourites)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    favourites.take(6).forEach { fav ->
-                        StitchScreenshotCard(
-                            item = fav,
-                            showStar = true,
-                            imageHeight = 112,
-                            modifier = Modifier.width(176.dp),
-                            onClick = { onSelectScreenshot(fav) }
-                        )
+                // Category Shortcuts
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeader("Categories", actionLabel = "See all", onAction = onSeeAllCategories)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        shortcutCategories.forEach { cat ->
+                            Surface(
+                                shape = CircleShape,
+                                color = StitchColors.SurfaceContainerLowest,
+                                border = StitchColors.GhostBorder,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSelectCategory(cat) }
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(categoryIcon(cat), null, tint = StitchColors.Primary, modifier = Modifier.size(18.dp))
+                                    Text(cat, style = MaterialTheme.typography.labelLarge, color = StitchColors.OnSurface)
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        // Recent Collections (2-column grid)
-        if (collections.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("Recent collections", actionLabel = "See all", onAction = onSeeAllCollections)
-                TwoColumnGrid(collections.take(4)) { col ->
-                    val count = collectionCounts[col.id] ?: 0
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = StitchColors.SurfaceContainerLowest,
-                        border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectCollection(col) }
-                    ) {
-                        Column(
-                            Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (screenshots.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionHeader(
+                            title = "Recently added",
+                            subtitle = if (isScanning) scanMessage else "${screenshots.size} screenshots",
+                            actionLabel = if (isScanning) "Scanning…" else "Refresh",
+                            onAction = onRefresh
+                        )
+                        TwoColumnGrid(screenshots.take(10)) { item ->
+                            StitchScreenshotCard(item = item, onClick = { onSelectScreenshot(item) })
+                        }
+                    }
+                }
+
+                if (favourites.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionHeader("Favourites", actionLabel = "See all", onAction = onSeeAllFavourites)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    col.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Icon(
-                                    Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
-                                    tint = StitchColors.OnSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                            favourites.take(6).forEach { fav ->
+                                StitchScreenshotCard(
+                                    item = fav,
+                                    showStar = true,
+                                    imageHeight = 112,
+                                    modifier = Modifier.width(176.dp),
+                                    onClick = { onSelectScreenshot(fav) }
                                 )
                             }
-                            Text(
-                                "$count screenshot${if (count == 1) "" else "s"}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                        }
+                    }
+                }
+
+                if (collections.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionHeader("Recent collections", actionLabel = "See all", onAction = onSeeAllCollections)
+                        TwoColumnGrid(collections.take(4)) { col ->
+                            val count = collectionCounts[col.id] ?: 0
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = StitchColors.SurfaceContainerLowest,
+                                border = StitchColors.GhostBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelectCollection(col) }
+                            ) {
+                                Column(
+                                    Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            col.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(Icons.Outlined.ChevronRight, null, tint = StitchColors.OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                                    }
+                                    Text("$count screenshot${if (count == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                 }
@@ -472,91 +554,99 @@ fun CategoriesTab(
     onSelectScreenshot: (ScreenshotEntity) -> Unit
 ) {
     val countMap = remember(categoryCounts) { categoryCounts.associate { it.category to it.count } }
-    val sortedItems = remember(screenshots, selectedCategory) {
-        if (selectedCategory == null) screenshots else screenshots.filter { it.category == selectedCategory }
-    }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Categories", style = MaterialTheme.typography.headlineLarge)
-            Text(
-                "Automatically organised by on-device AI and OCR. Tap any category to filter.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = StitchColors.OnSurfaceVariant
-            )
-        }
-
-        TwoColumnGrid(ScreenshotIntelligence.ALL_CATEGORIES) { cat ->
-            val count = countMap[cat] ?: 0
-            val isSelected = selectedCategory == cat
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (isSelected) StitchColors.SurfaceContainerLow else StitchColors.SurfaceContainerLowest,
-                border = if (isSelected) BorderStroke(1.5.dp, StitchColors.Primary) else StitchColors.GhostBorder,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onSelectCategory(if (isSelected) null else cat) }
-            ) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+    AnimatedContent(
+        targetState = selectedCategory,
+        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+        label = "category_drilldown"
+    ) { activeCat ->
+        if (activeCat != null) {
+            // Dedicated Category Detail Screen with static Back header
+            val filtered = remember(screenshots, activeCat) {
+                screenshots.filter { it.category == activeCat }
+            }
+            Column(Modifier.fillMaxSize()) {
+                StaticTabHeader(
+                    title = activeCat,
+                    subtitle = "${filtered.size} screenshot${if (filtered.size == 1) "" else "s"}",
+                    onBack = { onSelectCategory(null) }
+                )
+                ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = 112.dp)
                     ) {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(StitchColors.SurfaceContainerLow),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                categoryIcon(cat),
-                                contentDescription = null,
-                                tint = StitchColors.Primary,
-                                modifier = Modifier.size(20.dp)
+                        if (filtered.isEmpty()) {
+                            StitchEmptyCard(
+                                title = "No screenshots in $activeCat",
+                                subtitle = "Screenshots for $activeCat will appear here automatically."
                             )
+                        } else {
+                            TwoColumnGrid(filtered) { item ->
+                                StitchScreenshotCard(item = item, imageHeight = 152, onClick = { onSelectScreenshot(item) })
+                            }
                         }
-                        Text(
-                            "$count",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StitchColors.OnSurfaceVariant
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(cat, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                        Text(categorySubtitle(cat), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                     }
                 }
             }
-        }
-
-        // Recently sorted by AI (filtered by tapped category)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionHeader(
-                title = selectedCategory?.let { "$it screenshots" } ?: "Recently sorted by AI",
-                actionLabel = if (selectedCategory != null) "Show all" else null,
-                onAction = { onSelectCategory(null) }
-            )
-            if (sortedItems.isEmpty()) {
-                StitchEmptyCard(
-                    title = if (selectedCategory != null) "No screenshots in $selectedCategory" else "No screenshots indexed yet",
-                    subtitle = "Captured screenshots matching this category will appear here automatically."
+        } else {
+            // Categories Grid with static header
+            Column(Modifier.fillMaxSize()) {
+                StaticTabHeader(
+                    title = "Categories",
+                    subtitle = "Automatically sorted for you. Tap any category to open."
                 )
-            } else {
-                TwoColumnGrid(sortedItems) { item ->
-                    StitchScreenshotCard(item = item, imageHeight = 128, onClick = { onSelectScreenshot(item) })
+                ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = 112.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        TwoColumnGrid(ScreenshotIntelligence.ALL_CATEGORIES) { cat ->
+                            val count = countMap[cat] ?: 0
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = StitchColors.SurfaceContainerLowest,
+                                border = StitchColors.GhostBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelectCategory(cat) }
+                            ) {
+                                Column(
+                                    Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(StitchColors.SurfaceContainerLow),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(categoryIcon(cat), null, tint = StitchColors.Primary, modifier = Modifier.size(20.dp))
+                                        }
+                                        Text("$count", style = MaterialTheme.typography.labelSmall, color = StitchColors.OnSurfaceVariant)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(cat, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                        Text(categorySubtitle(cat), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -568,267 +658,154 @@ fun SearchTab(
     query: String,
     onQueryChange: (String) -> Unit,
     onCommitQuery: (String) -> Unit,
+    isSearching: Boolean,
     results: List<ScoredScreenshot>,
     history: List<SearchHistoryEntity>,
-    hindiOcrEnabled: Boolean,
-    onToggleHindiOcr: (Boolean) -> Unit,
     onClearHistory: () -> Unit,
     onSelectScreenshot: (ScreenshotEntity) -> Unit
 ) {
-    val defaultSuggestions = listOf("Python indentation error", "Laptop under ₹60,000", "My payment to Rahul")
+    val defaultSuggestions = listOf("My payment to Rahul", "Laptop under ₹60,000", "Train ticket")
     val suggestionRows = remember(history) {
         if (history.isNotEmpty()) history.take(3).map { it.query } else defaultSuggestions
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Smart Search", style = MaterialTheme.typography.headlineLarge)
-            Text(
-                "Combines semantic meaning and OCR text search locally on your device.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = StitchColors.OnSurfaceVariant
-            )
-        }
+    Column(Modifier.fillMaxSize()) {
+        // Static Smart Search header (no technical jargon)
+        StaticTabHeader(
+            title = "Smart Search",
+            subtitle = "Search in any language — just describe what you remember."
+        )
 
-        // Unified Search Bar + Suggestions Card (searchbar-with-suggestions)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = StitchColors.SurfaceContainerLowest,
-                border = StitchColors.GhostBorder,
-                modifier = Modifier.fillMaxWidth()
+        ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                Column {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = StitchColors.Primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    "Describe what you're looking for...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = StitchColors.OnSurfaceVariant
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = onQueryChange,
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = StitchColors.OnSurface),
-                                cursorBrush = SolidColor(StitchColors.Primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { onCommitQuery(query) }),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (query.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onQueryChange("") },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Outlined.Close, "Clear", modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(StitchColors.Primary)
-                                .clickable { onCommitQuery(query) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Outlined.ArrowForward,
-                                contentDescription = "Submit search",
-                                tint = StitchColors.OnPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = StitchColors.OutlineVariant)
-
-                    suggestionRows.forEachIndexed { idx, sug ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StitchColors.SurfaceContainerLowest,
+                    border = StitchColors.GhostBorder,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onQueryChange(sug)
-                                    onCommitQuery(sug)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                sug,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StitchColors.OnSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                Icons.Outlined.NorthWest,
-                                contentDescription = null,
-                                tint = StitchColors.OnSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        if (idx < suggestionRows.lastIndex) {
-                            HorizontalDivider(color = StitchColors.OutlineVariant)
-                        }
-                    }
-                }
-            }
-
-            // Mode filter chips
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = StitchColors.Primary
-                ) {
-                    Text(
-                        "Hybrid AI + OCR",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StitchColors.OnPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = if (hindiOcrEnabled) StitchColors.SurfaceContainerLowest else StitchColors.SurfaceContainerLow,
-                    border = StitchColors.GhostBorder,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onToggleHindiOcr(!hindiOcrEnabled) }
-                ) {
-                    Text(
-                        if (hindiOcrEnabled) "English & Hindi" else "English only",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StitchColors.OnSurface,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-                if (history.isNotEmpty()) {
-                    TextButton(onClick = onClearHistory) {
-                        Text("Clear history", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-
-        // Top Matches
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Top matches", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${results.size} result${if (results.size == 1) "" else "s"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StitchColors.OnSurfaceVariant
-                )
-            }
-
-            if (results.isEmpty()) {
-                StitchEmptyCard(
-                    title = "No matching screenshots",
-                    subtitle = "Try another natural-language query or capture more screenshots."
-                )
-            } else {
-                results.forEach { scored ->
-                    val item = scored.item
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = StitchColors.SurfaceContainerLowest,
-                        border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectScreenshot(item) }
-                    ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            AsyncImage(
-                                model = item.uri,
-                                contentDescription = item.displayName,
-                                modifier = Modifier
-                                    .width(80.dp)
-                                    .height(112.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(StitchColors.SurfaceContainerLow),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter
-                            )
-                            Column(
-                                Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                            AnimatedThreeStarIcon(tint = StitchColors.Primary, size = 20.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) {
                                     Text(
-                                        if (scored.score >= 0.6) "Semantic match" else "OCR keyword",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (scored.score >= 0.6) StitchColors.Primary else StitchColors.Secondary
-                                    )
-                                    Text(
-                                        formatShortDate(item.dateAddedSeconds),
-                                        style = MaterialTheme.typography.bodySmall
+                                        "Describe what you're looking for...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = StitchColors.OnSurfaceVariant
                                     )
                                 }
-                                Text(
-                                    item.displayName.substringBeforeLast('.'),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = onQueryChange,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = StitchColors.OnSurface),
+                                    cursorBrush = SolidColor(StitchColors.Primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { onCommitQuery(query) }),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                Text(
-                                    item.description.ifBlank { item.ocrText.take(100).ifBlank { item.category } },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (item.extractedInfo.isNotBlank()) {
-                                    Text(
-                                        item.extractedInfo,
-                                        style = StitchMonoStyle,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
+                            if (query.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onQueryChange("") },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Close, "Clear", modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(StitchColors.Primary)
+                                    .clickable { onCommitQuery(query) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = "Search",
+                                    tint = StitchColors.OnPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = StitchColors.OutlineVariant)
+
+                        suggestionRows.forEachIndexed { idx, sug ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onQueryChange(sug)
+                                        onCommitQuery(sug)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    sug,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StitchColors.OnSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(Icons.Outlined.NorthWest, null, tint = StitchColors.OnSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                            if (idx < suggestionRows.lastIndex) {
+                                HorizontalDivider(color = StitchColors.OutlineVariant)
+                            }
+                        }
+                    }
+                }
+
+                if (history.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onClearHistory) {
+                            Text("Clear recent searches", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (isSearching) "Searching…" else "Results", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${results.size} found",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StitchColors.OnSurfaceVariant
+                        )
+                    }
+
+                    if (results.isEmpty()) {
+                        StitchEmptyCard(
+                            title = "No matching screenshots",
+                            subtitle = "Try describing it in different words or another language."
+                        )
+                    } else {
+                        TwoColumnGrid(results.map { it.item }) { item ->
+                            StitchScreenshotCard(item = item, imageHeight = 148, onClick = { onSelectScreenshot(item) })
                         }
                     }
                 }
@@ -847,241 +824,231 @@ fun CollectionsTab(
     selectedCollectionItems: List<ScreenshotEntity>,
     onSelectCollection: (CollectionEntity?) -> Unit,
     onCreateCollection: () -> Unit,
-    onDeleteCollection: (Long) -> Unit,
+    onRequestDeleteCollection: (CollectionEntity) -> Unit,
     onSaveSuggestedCollection: (String, List<ScreenshotEntity>) -> Unit,
     onOpenDuplicates: () -> Unit,
     onSelectScreenshot: (ScreenshotEntity) -> Unit
 ) {
     val suggested = remember(allScreenshots) { ScreenshotIntelligence.suggestCollections(allScreenshots) }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        if (selectedCollection != null) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(selectedCollection.name, style = MaterialTheme.typography.headlineLarge)
-                    Text("${selectedCollectionItems.size} screenshots", style = MaterialTheme.typography.bodySmall)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(onClick = {
-                        onDeleteCollection(selectedCollection.id)
-                        onSelectCollection(null)
-                    }) {
+    AnimatedContent(
+        targetState = selectedCollection,
+        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+        label = "collection_drilldown"
+    ) { activeCol ->
+        if (activeCol != null) {
+            Column(Modifier.fillMaxSize()) {
+                StaticTabHeader(
+                    title = activeCol.name,
+                    subtitle = "${selectedCollectionItems.size} screenshot${if (selectedCollectionItems.size == 1) "" else "s"}",
+                    onBack = { onSelectCollection(null) }
+                ) {
+                    IconButton(onClick = { onRequestDeleteCollection(activeCol) }) {
                         Icon(Icons.Outlined.DeleteOutline, "Delete collection", tint = StitchColors.OnSurfaceVariant)
                     }
-                    OutlinedButton(
-                        onClick = { onSelectCollection(null) },
-                        shape = CircleShape,
-                        border = StitchColors.GhostBorder
-                    ) { Text("Back") }
                 }
-            }
-            if (selectedCollectionItems.isEmpty()) {
-                StitchEmptyCard(
-                    title = "No screenshots in this collection yet",
-                    subtitle = "Save one from Home by opening any screenshot and tapping Collections."
-                )
-            } else {
-                TwoColumnGrid(selectedCollectionItems) { item ->
-                    StitchScreenshotCard(item = item, onClick = { onSelectScreenshot(item) })
-                }
-            }
-            return
-        }
-
-        // Header + "+ New" pill CTA
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Collections", style = MaterialTheme.typography.headlineLarge)
-                Text("Group screenshots by project or goal", style = MaterialTheme.typography.bodySmall)
-            }
-            Button(
-                onClick = onCreateCollection,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = StitchColors.Primary,
-                    contentColor = StitchColors.OnPrimary
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("New", style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // AI-Suggested Smart Collection Card (card-action)
-        val topSuggestion = suggested.firstOrNull()
-        if (topSuggestion != null) {
-            val (title, items) = topSuggestion
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = StitchColors.SurfaceContainerLow,
-                border = StitchColors.GhostBorder,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = 112.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Suggested by AI", style = MaterialTheme.typography.labelSmall, color = StitchColors.Primary)
-                            Text(title, style = MaterialTheme.typography.titleMedium)
-                        }
-                        Icon(Icons.Outlined.AutoAwesome, null, tint = StitchColors.Primary, modifier = Modifier.size(20.dp))
-                    }
-                    Text(
-                        "Found ${items.size} related screenshots that belong together.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = StitchColors.OnSurfaceVariant
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        OutlinedButton(
-                            onClick = { onSaveSuggestedCollection(title, items) },
-                            shape = CircleShape,
-                            border = StitchColors.GhostBorder,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = StitchColors.SurfaceContainerLowest,
-                                contentColor = StitchColors.Primary
+                        if (selectedCollectionItems.isEmpty()) {
+                            StitchEmptyCard(
+                                title = "No screenshots in this collection yet",
+                                subtitle = "Open any screenshot and tap the Collection icon to add it here."
                             )
-                        ) {
-                            Text("Create collection", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            TwoColumnGrid(selectedCollectionItems) { item ->
+                                StitchScreenshotCard(item = item, onClick = { onSelectScreenshot(item) })
+                            }
                         }
                     }
                 }
             }
-        }
-
-        // Duplicate Screenshots review card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = StitchColors.SurfaceContainerLowest,
-            border = StitchColors.GhostBorder,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenDuplicates)
-        ) {
-            Row(
-                Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(StitchColors.SurfaceContainerLow),
-                    contentAlignment = Alignment.Center
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                StaticTabHeader(
+                    title = "Collections",
+                    subtitle = "Group screenshots by project or goal"
                 ) {
-                    Icon(Icons.Outlined.FilterNone, null, tint = StitchColors.Primary, modifier = Modifier.size(18.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Review duplicates", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        if (duplicateGroups.isEmpty()) "No duplicate screenshots detected"
-                        else "${duplicateGroups.size} duplicate group(s) ready to review",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = StitchColors.OnSurfaceVariant)
-            }
-        }
-
-        // Personal Collections 2-column grid with thumbnail collages
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Your collections", style = MaterialTheme.typography.titleMedium)
-            if (collections.isEmpty()) {
-                StitchEmptyCard(
-                    title = "No collections yet",
-                    subtitle = "Tap + New above to group screenshots by project or goal."
-                )
-            } else {
-                TwoColumnGrid(collections) { col ->
-                    val thumbs = collectionThumbnails[col.id].orEmpty()
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = StitchColors.SurfaceContainerLowest,
-                        border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectCollection(col) }
+                    Button(
+                        onClick = onCreateCollection,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StitchColors.Primary,
+                            contentColor = StitchColors.OnPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                     ) {
-                        Column(
-                            Modifier.padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(96.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(StitchColors.SurfaceContainerLow)
-                                    .padding(4.dp)
+                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = 112.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        val topSuggestion = suggested.firstOrNull()
+                        if (topSuggestion != null) {
+                            val (title, items) = topSuggestion
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = StitchColors.SurfaceContainerLow,
+                                border = StitchColors.GhostBorder,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                when {
-                                    thumbs.size >= 2 -> Row(
-                                        Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
                                     ) {
-                                        AsyncImage(
-                                            model = thumbs[0],
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(8.dp)),
-                                            contentScale = ContentScale.Crop,
-                                            alignment = Alignment.TopCenter
-                                        )
-                                        AsyncImage(
-                                            model = thumbs[1],
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(8.dp)),
-                                            contentScale = ContentScale.Crop,
-                                            alignment = Alignment.TopCenter
-                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text("Suggested for you", style = MaterialTheme.typography.labelSmall, color = StitchColors.Primary)
+                                            Text(title, style = MaterialTheme.typography.titleMedium)
+                                        }
+                                        AnimatedThreeStarIcon(tint = StitchColors.Primary, size = 20.dp)
                                     }
-                                    thumbs.size == 1 -> AsyncImage(
-                                        model = thumbs[0],
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(8.dp)),
-                                        contentScale = ContentScale.Crop,
-                                        alignment = Alignment.TopCenter
+                                    Text(
+                                        "Found ${items.size} related screenshots that fit together.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = StitchColors.OnSurfaceVariant
                                     )
-                                    else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Outlined.FolderSpecial, null, tint = StitchColors.Outline)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        OutlinedButton(
+                                            onClick = { onSaveSuggestedCollection(title, items) },
+                                            shape = CircleShape,
+                                            border = StitchColors.GhostBorder,
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = StitchColors.SurfaceContainerLowest,
+                                                contentColor = StitchColors.Primary
+                                            )
+                                        ) { Text("Create collection", style = MaterialTheme.typography.labelLarge) }
                                     }
                                 }
                             }
-                            Column(
-                                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = StitchColors.SurfaceContainerLowest,
+                            border = StitchColors.GhostBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onOpenDuplicates)
+                        ) {
+                            Row(
+                                Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(col.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${thumbs.size} screenshot${if (thumbs.size == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall)
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(StitchColors.SurfaceContainerLow),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.FilterNone, null, tint = StitchColors.Primary, modifier = Modifier.size(18.dp))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text("Duplicate screenshots", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (duplicateGroups.isEmpty()) "No duplicates found"
+                                        else "${duplicateGroups.size} group(s) ready to review",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Icon(Icons.Outlined.ChevronRight, null, tint = StitchColors.OnSurfaceVariant)
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Your collections", style = MaterialTheme.typography.titleMedium)
+                            if (collections.isEmpty()) {
+                                StitchEmptyCard(
+                                    title = "No collections yet",
+                                    subtitle = "Tap + New above to group your screenshots."
+                                )
+                            } else {
+                                TwoColumnGrid(collections) { col ->
+                                    val thumbs = collectionThumbnails[col.id].orEmpty()
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = StitchColors.SurfaceContainerLowest,
+                                        border = StitchColors.GhostBorder,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { onSelectCollection(col) }
+                                    ) {
+                                        Column(
+                                            Modifier.padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(96.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(StitchColors.SurfaceContainerLow)
+                                                    .padding(4.dp)
+                                            ) {
+                                                when {
+                                                    thumbs.size >= 2 -> Row(
+                                                        Modifier.fillMaxSize(),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        FadeInAsyncImage(
+                                                            uri = thumbs[0],
+                                                            contentDescription = null,
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .fillMaxHeight()
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                        )
+                                                        FadeInAsyncImage(
+                                                            uri = thumbs[1],
+                                                            contentDescription = null,
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .fillMaxHeight()
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                        )
+                                                    }
+                                                    thumbs.size == 1 -> FadeInAsyncImage(
+                                                        uri = thumbs[0],
+                                                        contentDescription = null,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                    )
+                                                    else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Outlined.FolderSpecial, null, tint = StitchColors.Outline)
+                                                    }
+                                                }
+                                            }
+                                            Column(
+                                                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(col.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${thumbs.size} screenshot${if (thumbs.size == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1099,132 +1066,77 @@ fun FavouritesTab(
     val pinned = remember(favourites) { favourites.filter { it.isPinned } }
     val starred = remember(favourites) { favourites.filter { it.isFavourite } }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Favourites", style = MaterialTheme.typography.headlineLarge)
-            Text(
-                "Pinned screenshots, personal notes, and custom tags for quick access.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = StitchColors.OnSurfaceVariant
-            )
-        }
+    Column(Modifier.fillMaxSize()) {
+        StaticTabHeader(
+            title = "Favourites",
+            subtitle = "Your pinned and starred screenshots for quick access."
+        )
 
-        if (pinned.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Filled.PushPin, null, tint = StitchColors.Tertiary, modifier = Modifier.size(18.dp))
-                    Text("Pinned", style = MaterialTheme.typography.titleMedium)
+        ScrollEdgeFadeBox(modifier = Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                if (pinned.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.PushPin, null, tint = StitchColors.Tertiary, modifier = Modifier.size(18.dp))
+                            Text("Pinned", style = MaterialTheme.typography.titleMedium)
+                        }
+                        TwoColumnGrid(pinned) { item ->
+                            StitchScreenshotCard(item = item, showStar = item.isFavourite, imageHeight = 140, onClick = { onSelectScreenshot(item) })
+                        }
+                    }
                 }
-                pinned.forEach { item ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = StitchColors.SurfaceContainerLowest,
-                        border = StitchColors.GhostBorder,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectScreenshot(item) }
-                    ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            AsyncImage(
-                                model = item.uri,
-                                contentDescription = item.displayName,
-                                modifier = Modifier
-                                    .width(80.dp)
-                                    .height(112.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(StitchColors.SurfaceContainerLow),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        item.displayName.substringBeforeLast('.'),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(Icons.Filled.Star, null, tint = StitchColors.Tertiary, modifier = Modifier.size(18.dp))
-                                }
-                                Text(
-                                    item.notes.ifBlank { item.description.ifBlank { "Pinned for quick access." } },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    Modifier.padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = StitchColors.SurfaceContainer
-                                    ) {
-                                        Text(
-                                            item.category,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = StitchColors.OnSurface,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                    if (item.extractedInfo.isNotBlank()) {
-                                        Text(
-                                            item.extractedInfo,
-                                            style = StitchMonoStyle,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Starred screenshots", style = MaterialTheme.typography.titleMedium)
+                    if (starred.isEmpty() && pinned.isEmpty()) {
+                        StitchEmptyCard(
+                            title = "No favourites yet",
+                            subtitle = "Open any screenshot and tap Star or Pin to keep it here."
+                        )
+                    } else if (starred.isEmpty()) {
+                        StitchEmptyCard(
+                            title = "No starred screenshots",
+                            subtitle = "Tap Star on any screenshot to add it here."
+                        )
+                    } else {
+                        TwoColumnGrid(starred) { item ->
+                            StitchScreenshotCard(item = item, showStar = true, imageHeight = 140, onClick = { onSelectScreenshot(item) })
                         }
                     }
                 }
             }
         }
-
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Starred screenshots", style = MaterialTheme.typography.titleMedium)
-            if (starred.isEmpty() && pinned.isEmpty()) {
-                StitchEmptyCard(
-                    title = "No favourites yet",
-                    subtitle = "Open any screenshot to pin or star it for quick access."
-                )
-            } else if (starred.isEmpty()) {
-                StitchEmptyCard(
-                    title = "No starred screenshots",
-                    subtitle = "Tap Star on any screenshot detail view to add it here."
-                )
-            } else {
-                TwoColumnGrid(starred) { item ->
-                    StitchScreenshotCard(
-                        item = item,
-                        showStar = true,
-                        imageHeight = 128,
-                        onClick = { onSelectScreenshot(item) }
-                    )
-                }
-            }
-        }
     }
+}
+
+@Composable
+fun FadeInAsyncImage(
+    uri: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val context = LocalContext.current
+    val request = remember(uri) {
+        ImageRequest.Builder(context)
+            .data(uri)
+            .crossfade(220)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = contentScale,
+        alignment = Alignment.TopCenter
+    )
 }
 
 @Composable
@@ -1302,59 +1214,35 @@ fun StitchScreenshotCard(
             Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box {
-                AsyncImage(
-                    model = item.uri,
-                    contentDescription = item.displayName,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(imageHeight.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(StitchColors.SurfaceContainerLow),
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter
-                )
-                if (item.needsReview && !item.userCorrected) {
-                    Surface(
-                        shape = CircleShape,
-                        color = StitchColors.InverseSurface.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                    ) {
-                        Text(
-                            "Review",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StitchColors.InverseOnSurface,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
+            FadeInAsyncImage(
+                uri = item.uri,
+                contentDescription = item.displayName,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(imageHeight.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StitchColors.SurfaceContainerLow)
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        item.displayName.substringBeforeLast('.'),
+                        item.category,
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val meta = item.extractedInfo.ifBlank {
-                        listOfNotNull(
-                            item.category,
-                            formatShortDate(item.dateAddedSeconds).ifBlank { null }
-                        ).joinToString(" • ")
-                    }
                     Text(
-                        meta,
-                        style = if (item.category == "Programming" && item.extractedInfo.isNotBlank()) StitchMonoStyle
-                        else MaterialTheme.typography.bodySmall,
+                        listOfNotNull(
+                            item.sourceApp.ifBlank { null },
+                            formatShortDate(item.dateAddedSeconds).ifBlank { null }
+                        ).joinToString(" • ").ifBlank { item.displayName.substringBeforeLast('.') },
+                        style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1362,7 +1250,7 @@ fun StitchScreenshotCard(
                 if (showStar || item.isFavourite) {
                     Icon(
                         Icons.Filled.Star,
-                        contentDescription = "Favourited",
+                        contentDescription = "Starred",
                         tint = StitchColors.Tertiary,
                         modifier = Modifier
                             .padding(start = 4.dp)

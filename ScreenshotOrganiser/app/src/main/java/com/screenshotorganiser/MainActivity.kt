@@ -13,6 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -55,7 +60,7 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             setContent {
                 StitchTheme {
-                    if (granted) ScreenshotOrganiserApp(::requestSafeDelete)
+                    if (granted) ScreenSnapyApp(::requestSafeDelete)
                     else PermissionScreen { permissionLauncher.launch(imagePermission) }
                 }
             }
@@ -68,7 +73,7 @@ class MainActivity : ComponentActivity() {
                 lifecycleScope.launch(Dispatchers.IO) {
                     DatabaseProvider.get(this@MainActivity).screenshotDao().deleteByUris(uris)
                 }
-                Toast.makeText(this, "Removed ${uris.size} duplicate(s)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Deleted ${uris.size} screenshot${if (uris.size == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
             }
             pendingDeleteUris = emptyList()
         }
@@ -80,7 +85,7 @@ class MainActivity : ComponentActivity() {
             val pi = MediaStore.createDeleteRequest(contentResolver, uriStrings.map(Uri::parse))
             deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
         } else {
-            Toast.makeText(this, "Safe batch delete requires Android 11+", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Delete requires Android 11+", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -89,7 +94,7 @@ class MainActivity : ComponentActivity() {
         val granted = ContextCompat.checkSelfPermission(this, imagePermission) == PackageManager.PERMISSION_GRANTED
         setContent {
             StitchTheme {
-                if (granted) ScreenshotOrganiserApp(::requestSafeDelete)
+                if (granted) ScreenSnapyApp(::requestSafeDelete)
                 else PermissionScreen { permissionLauncher.launch(imagePermission) }
             }
         }
@@ -116,10 +121,10 @@ private fun PermissionScreen(onAllow: () -> Unit) {
                 Icon(Icons.Outlined.Image, null, tint = StitchColors.Primary, modifier = Modifier.size(32.dp))
             }
             Spacer(Modifier.height(18.dp))
-            Text("Your screenshots, organised.", style = MaterialTheme.typography.headlineLarge)
+            Text("Welcome to ScreenSnapy", style = MaterialTheme.typography.headlineLarge)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Allow photo access so Screenshot Organiser can index your screenshots privately on this device.",
+                "Allow photo access so ScreenSnapy can automatically organise your screenshots.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = StitchColors.OnSurfaceVariant
             )
@@ -145,7 +150,7 @@ private enum class NavTab(val label: String) {
 }
 
 @Composable
-private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) {
+private fun ScreenSnapyApp(onRequestSafeDelete: (List<String>) -> Unit) {
     val context = LocalContext.current
     val db = remember { DatabaseProvider.get(context) }
     val dao = remember { db.screenshotDao() }
@@ -168,20 +173,25 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
     var memberCollectionIds by remember { mutableStateOf<List<Long>>(emptyList()) }
 
     var searchQuery by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<ScoredScreenshot>>(emptyList()) }
 
     var isScanning by remember { mutableStateOf(false) }
-    var scanMessage by remember { mutableStateOf("Your library is ready") }
+    var scanMessage by remember { mutableStateOf("Ready") }
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicates by remember { mutableStateOf(false) }
     var showCreateCollection by remember { mutableStateOf(false) }
-    var similarTarget by remember { mutableStateOf<ScreenshotEntity?>(null) }
-    var similarMatches by remember { mutableStateOf<List<VisualMatch>>(emptyList()) }
+    var similarMatches by remember { mutableStateOf<List<VisualMatch>?>(null) }
+    var pendingDeleteScreenshot by remember { mutableStateOf<ScreenshotEntity?>(null) }
+    var pendingDeleteCollection by remember { mutableStateOf<CollectionEntity?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var prefsVersion by remember { mutableIntStateOf(0) }
 
     val pHashThreshold = remember(prefsVersion) { prefs.pHashDuplicateThreshold }
     val visualThreshold = remember(prefsVersion) { prefs.visualSimilarityThreshold }
+    val cloudEnabled = remember(prefsVersion) { prefs.cloudAiEnabled }
+    val cloudUrl = remember(prefsVersion) { prefs.cloudServerUrl }
+
     val duplicateGroups = remember(screenshots, pHashThreshold) {
         DuplicateDetector.findDuplicateGroups(screenshots, similarityThreshold = pHashThreshold)
     }
@@ -225,17 +235,31 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
         }
     }
 
-    LaunchedEffect(searchQuery, screenshots) {
+    LaunchedEffect(searchQuery, screenshots, cloudEnabled, cloudUrl) {
         if (searchQuery.isBlank()) {
+            isSearching = false
             searchResults = screenshots.map { ScoredScreenshot(it, 1.0) }
         } else {
+            isSearching = true
             searchResults = withContext(Dispatchers.IO) {
+                if (cloudEnabled && cloudUrl.isNotBlank()) {
+                    val candidates = screenshots.map { s ->
+                        s.uri to listOf(s.category, s.sourceApp, s.contentType, s.tags, s.ocrText).joinToString(" ")
+                    }
+                    val cloudRes = CloudAiClient.smartSearch(cloudUrl, searchQuery, candidates).getOrNull()
+                    if (!cloudRes.isNullOrEmpty()) {
+                        val byUri = screenshots.associateBy { it.uri }
+                        val mapped = cloudRes.mapNotNull { (u, sc) -> byUri[u]?.let { ScoredScreenshot(it, sc) } }
+                        if (mapped.isNotEmpty()) return@withContext mapped
+                    }
+                }
                 val fts = ScreenshotIntelligence.buildFtsQuery(searchQuery)
                 val ftsMatches = if (fts.isNotEmpty()) {
                     runCatching { dao.searchFts(fts).map { it.uri }.toSet() }.getOrDefault(emptySet())
                 } else emptySet()
                 ScreenshotIntelligence.hybridSearch(searchQuery, screenshots, ftsMatches)
             }
+            isSearching = false
         }
     }
 
@@ -248,7 +272,6 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
     val selectedScreenshot = remember(selectedScreenshotUri, screenshots) {
         screenshots.firstOrNull { it.uri == selectedScreenshotUri }
     }
-    val hindiOcrEnabled = remember(prefsVersion) { prefs.hindiOcrEnabled }
 
     Surface(Modifier.fillMaxSize(), color = StitchColors.Surface) {
         Box(
@@ -256,146 +279,96 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            Column(Modifier.fillMaxSize()) {
-                // Persistent Stitch Top App Header across all 5 screens
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Screenshot Organiser", style = MaterialTheme.typography.headlineLarge)
-                        Text("Capture Anything. Find Everything.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (duplicateGroups.isNotEmpty()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = StitchColors.SurfaceContainerLowest,
-                                border = StitchColors.GhostBorder,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showDuplicates = true }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    BadgedBox(badge = { Badge { Text("${duplicateGroups.size}") } }) {
-                                        Icon(Icons.Outlined.FilterNone, "Duplicates", modifier = Modifier.size(20.dp))
-                                    }
-                                }
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                label = "tab_crossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { tab ->
+                when (tab) {
+                    NavTab.Home -> HomeTab(
+                        screenshots = screenshots,
+                        favourites = favourites,
+                        collections = collections,
+                        collectionCounts = collectionCounts,
+                        duplicateCount = duplicateGroups.size,
+                        isScanning = isScanning,
+                        scanMessage = scanMessage,
+                        onOpenSettings = { showSettings = true },
+                        onOpenDuplicates = { showDuplicates = true },
+                        onSubmitQuickSearch = { q ->
+                            searchQuery = q
+                            commitSearch(q)
+                            activeTab = NavTab.Search
+                        },
+                        onSeeAllCategories = {
+                            selectedCategory = null
+                            activeTab = NavTab.Categories
+                        },
+                        onSelectCategory = { cat ->
+                            selectedCategory = cat
+                            activeTab = NavTab.Categories
+                        },
+                        onSeeAllFavourites = { activeTab = NavTab.Favourites },
+                        onSeeAllCollections = {
+                            selectedCollection = null
+                            activeTab = NavTab.Collections
+                        },
+                        onSelectCollection = { col ->
+                            selectedCollection = col
+                            activeTab = NavTab.Collections
+                        },
+                        onRefresh = ::runScan,
+                        onSelectScreenshot = { selectedScreenshotUri = it.uri }
+                    )
+
+                    NavTab.Categories -> CategoriesTab(
+                        screenshots = screenshots,
+                        categoryCounts = categoryCounts,
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = { selectedCategory = it },
+                        onSelectScreenshot = { selectedScreenshotUri = it.uri }
+                    )
+
+                    NavTab.Search -> SearchTab(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        onCommitQuery = ::commitSearch,
+                        isSearching = isSearching,
+                        results = searchResults,
+                        history = searchHistory,
+                        onClearHistory = { scope.launch(Dispatchers.IO) { historyDao.clearAll() } },
+                        onSelectScreenshot = { selectedScreenshotUri = it.uri }
+                    )
+
+                    NavTab.Collections -> CollectionsTab(
+                        collections = collections,
+                        collectionThumbnails = collectionThumbnails,
+                        allScreenshots = screenshots,
+                        duplicateGroups = duplicateGroups,
+                        selectedCollection = selectedCollection,
+                        selectedCollectionItems = selectedCollectionItems,
+                        onSelectCollection = { selectedCollection = it },
+                        onCreateCollection = { showCreateCollection = true },
+                        onRequestDeleteCollection = { col -> pendingDeleteCollection = col },
+                        onSaveSuggestedCollection = { title, items ->
+                            scope.launch(Dispatchers.IO) {
+                                val id = colDao.create(CollectionEntity(name = title))
+                                items.forEach { colDao.addItem(CollectionItemCrossRef(id, it.uri)) }
                             }
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = StitchColors.SurfaceContainerLowest,
-                            border = StitchColors.GhostBorder,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .clickable { showSettings = true }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Outlined.Settings,
-                                    contentDescription = "Settings and privacy controls",
-                                    tint = StitchColors.OnSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                        },
+                        onOpenDuplicates = { showDuplicates = true },
+                        onSelectScreenshot = { selectedScreenshotUri = it.uri }
+                    )
 
-                // Active screen content
-                Box(Modifier.weight(1f)) {
-                    when (activeTab) {
-                        NavTab.Home -> HomeTab(
-                            screenshots = screenshots,
-                            favourites = favourites,
-                            collections = collections,
-                            collectionCounts = collectionCounts,
-                            isScanning = isScanning,
-                            scanMessage = scanMessage,
-                            onSubmitQuickSearch = { q ->
-                                searchQuery = q
-                                commitSearch(q)
-                                activeTab = NavTab.Search
-                            },
-                            onSeeAllCategories = {
-                                selectedCategory = null
-                                activeTab = NavTab.Categories
-                            },
-                            onSelectCategory = { cat ->
-                                selectedCategory = cat
-                                activeTab = NavTab.Categories
-                            },
-                            onSeeAllFavourites = { activeTab = NavTab.Favourites },
-                            onSeeAllCollections = {
-                                selectedCollection = null
-                                activeTab = NavTab.Collections
-                            },
-                            onSelectCollection = { col ->
-                                selectedCollection = col
-                                activeTab = NavTab.Collections
-                            },
-                            onRefresh = ::runScan,
-                            onSelectScreenshot = { selectedScreenshotUri = it.uri }
-                        )
-
-                        NavTab.Categories -> CategoriesTab(
-                            screenshots = screenshots,
-                            categoryCounts = categoryCounts,
-                            selectedCategory = selectedCategory,
-                            onSelectCategory = { selectedCategory = it },
-                            onSelectScreenshot = { selectedScreenshotUri = it.uri }
-                        )
-
-                        NavTab.Search -> SearchTab(
-                            query = searchQuery,
-                            onQueryChange = { searchQuery = it },
-                            onCommitQuery = ::commitSearch,
-                            results = searchResults,
-                            history = searchHistory,
-                            hindiOcrEnabled = hindiOcrEnabled,
-                            onToggleHindiOcr = {
-                                prefs.hindiOcrEnabled = it
-                                prefsVersion++
-                            },
-                            onClearHistory = { scope.launch(Dispatchers.IO) { historyDao.clearAll() } },
-                            onSelectScreenshot = { selectedScreenshotUri = it.uri }
-                        )
-
-                        NavTab.Collections -> CollectionsTab(
-                            collections = collections,
-                            collectionThumbnails = collectionThumbnails,
-                            allScreenshots = screenshots,
-                            duplicateGroups = duplicateGroups,
-                            selectedCollection = selectedCollection,
-                            selectedCollectionItems = selectedCollectionItems,
-                            onSelectCollection = { selectedCollection = it },
-                            onCreateCollection = { showCreateCollection = true },
-                            onDeleteCollection = { id -> scope.launch(Dispatchers.IO) { colDao.delete(id) } },
-                            onSaveSuggestedCollection = { title, items ->
-                                scope.launch(Dispatchers.IO) {
-                                    val id = colDao.create(CollectionEntity(name = title))
-                                    items.forEach { colDao.addItem(CollectionItemCrossRef(id, it.uri)) }
-                                }
-                            },
-                            onOpenDuplicates = { showDuplicates = true },
-                            onSelectScreenshot = { selectedScreenshotUri = it.uri }
-                        )
-
-                        NavTab.Favourites -> FavouritesTab(
-                            favourites = favourites,
-                            onSelectScreenshot = { selectedScreenshotUri = it.uri }
-                        )
-                    }
+                    NavTab.Favourites -> FavouritesTab(
+                        favourites = favourites,
+                        onSelectScreenshot = { selectedScreenshotUri = it.uri }
+                    )
                 }
             }
 
-            // Floating Dark Pill Bottom Navigation Bar (Stitch signature)
+            // Floating Dark Pill Navigation Bar with animated 3-star sparkle
             FloatingPillNavBar(
                 activeTab = activeTab,
                 onSelect = { activeTab = it },
@@ -406,11 +379,9 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
             )
         }
 
-        // Detail modal
+        // Full-Screen Zoomable Gallery Viewer
         if (selectedScreenshot != null) {
-            val cloudEnabled = remember(prefsVersion) { prefs.cloudAiEnabled }
-            val cloudUrl = remember(prefsVersion) { prefs.cloudServerUrl }
-            ScreenshotDetailDialog(
+            GalleryImageViewerDialog(
                 item = selectedScreenshot,
                 collections = collections,
                 memberCollectionIds = memberCollectionIds,
@@ -429,7 +400,6 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                             candidates = candidates,
                             minSimilarity = visualThreshold
                         )
-                        similarTarget = target
                     }
                 },
                 onToggleFavourite = { fav ->
@@ -441,15 +411,15 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                 onChangeCategory = { cat ->
                     scope.launch(Dispatchers.IO) { dao.updateCategoryManual(selectedScreenshot.uri, cat) }
                 },
-                onSaveTagsAndNotes = { tags, notes ->
-                    scope.launch(Dispatchers.IO) { dao.updateTagsAndNotes(selectedScreenshot.uri, tags, notes) }
-                },
                 onToggleCollection = { colId, add ->
                     scope.launch(Dispatchers.IO) {
                         if (add) colDao.addItem(CollectionItemCrossRef(colId, selectedScreenshot.uri))
                         else colDao.removeItem(colId, selectedScreenshot.uri)
                         memberCollectionIds = colDao.getCollectionIdsForScreenshot(selectedScreenshot.uri)
                     }
+                },
+                onRequestDelete = {
+                    pendingDeleteScreenshot = selectedScreenshot
                 },
                 onCloudEnrich = {
                     val res = CloudAiClient.enrich(cloudUrl, selectedScreenshot.ocrText, selectedScreenshot.displayName)
@@ -464,11 +434,37 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                                     extractedInfo = enriched.extractedInfo
                                 )
                             }
-                            "Cloud enriched via ${enriched.provider}"
+                            "Updated to ${enriched.category}"
                         },
-                        onFailure = { "Cloud error: ${it.message}" }
+                        onFailure = { "Could not connect to cloud" }
                     )
                 }
+            )
+        }
+
+        if (pendingDeleteScreenshot != null) {
+            ConfirmDeleteDialog(
+                title = "Delete screenshot?",
+                message = "This screenshot will be permanently removed from your phone.",
+                onConfirm = {
+                    val uri = pendingDeleteScreenshot!!.uri
+                    selectedScreenshotUri = null
+                    onRequestSafeDelete(listOf(uri))
+                },
+                onDismiss = { pendingDeleteScreenshot = null }
+            )
+        }
+
+        if (pendingDeleteCollection != null) {
+            val col = pendingDeleteCollection!!
+            ConfirmDeleteDialog(
+                title = "Delete \"${col.name}\"?",
+                message = "Only the collection will be removed. Your screenshots stay safe on your phone.",
+                onConfirm = {
+                    scope.launch(Dispatchers.IO) { colDao.delete(col.id) }
+                    if (selectedCollection?.id == col.id) selectedCollection = null
+                },
+                onDismiss = { pendingDeleteCollection = null }
             )
         }
 
@@ -476,7 +472,6 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
             SettingsDialog(
                 prefs = prefs,
                 totalCount = screenshots.size,
-                indexedCount = screenshots.count { it.ocrDone },
                 duplicateGroupCount = duplicateGroups.size,
                 onAutoScanChanged = { enabled -> ScreenshotIndexer.schedulePeriodic(context, enabled) },
                 onPrefsChanged = { prefsVersion++ },
@@ -485,23 +480,6 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                     availableUpdate = info
                 },
                 onDismiss = { showSettings = false }
-            )
-        }
-
-        if (availableUpdate != null) {
-            UpdateAvailableDialog(
-                update = availableUpdate!!,
-                onDismiss = { availableUpdate = null }
-            )
-        }
-
-        if (similarTarget != null) {
-            SimilarScreenshotsDialog(
-                source = similarTarget!!,
-                matches = similarMatches,
-                threshold = visualThreshold,
-                onSelect = { selectedScreenshotUri = it.uri },
-                onDismiss = { similarTarget = null }
             )
         }
 
@@ -519,6 +497,21 @@ private fun ScreenshotOrganiserApp(onRequestSafeDelete: (List<String>) -> Unit) 
                     scope.launch(Dispatchers.IO) { colDao.create(CollectionEntity(name = name)) }
                 },
                 onDismiss = { showCreateCollection = false }
+            )
+        }
+
+        if (availableUpdate != null) {
+            UpdateAvailableDialog(
+                update = availableUpdate!!,
+                onDismiss = { availableUpdate = null }
+            )
+        }
+
+        if (similarMatches != null) {
+            SimilarScreenshotsDialog(
+                matches = similarMatches!!,
+                onSelect = { selectedScreenshotUri = it.uri },
+                onDismiss = { similarMatches = null }
             )
         }
     }
@@ -545,13 +538,7 @@ private fun FloatingPillNavBar(
         ) {
             NavTab.entries.forEach { tab ->
                 val selected = activeTab == tab
-                val icon = when (tab) {
-                    NavTab.Home -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
-                    NavTab.Categories -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
-                    NavTab.Search -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
-                    NavTab.Collections -> if (selected) Icons.Filled.FolderSpecial else Icons.Outlined.FolderSpecial
-                    NavTab.Favourites -> if (selected) Icons.Filled.Star else Icons.Outlined.StarOutline
-                }
+                val tint = if (selected) StitchColors.OnSurface else StitchColors.InverseOnSurface.copy(alpha = 0.7f)
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -562,12 +549,23 @@ private fun FloatingPillNavBar(
                         .clickable { onSelect(tab) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        icon,
-                        contentDescription = tab.label,
-                        tint = if (selected) StitchColors.OnSurface else StitchColors.InverseOnSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (tab == NavTab.Search) {
+                        AnimatedThreeStarIcon(tint = tint, size = 22.dp)
+                    } else {
+                        val icon = when (tab) {
+                            NavTab.Home -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+                            NavTab.Categories -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
+                            NavTab.Collections -> if (selected) Icons.Filled.FolderSpecial else Icons.Outlined.FolderSpecial
+                            NavTab.Favourites -> if (selected) Icons.Filled.Star else Icons.Outlined.StarOutline
+                            NavTab.Search -> Icons.Outlined.AutoAwesome
+                        }
+                        Icon(
+                            icon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }

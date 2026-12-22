@@ -43,6 +43,13 @@ object ScreenshotIntelligence {
         "Amazon" to listOf("amazon", "amzn", "prime delivery", "add to cart"),
         "Flipkart" to listOf("flipkart", "f-assured", "supercoin"),
         "Myntra" to listOf("myntra"),
+        "Meesho" to listOf("meesho"),
+        "Ajio" to listOf("ajio"),
+        "Nykaa" to listOf("nykaa"),
+        "Blinkit" to listOf("blinkit"),
+        "Zepto" to listOf("zepto"),
+        "Swiggy" to listOf("swiggy"),
+        "Zomato" to listOf("zomato"),
         "Instagram" to listOf("instagram", "reels", "instagr.am", "liked by", "view all comments"),
         "WhatsApp" to listOf("whatsapp", "last seen", "end-to-end encrypted", "type a message"),
         "GPay" to listOf("google pay", "gpay", "paid using google pay"),
@@ -73,16 +80,20 @@ object ScreenshotIntelligence {
             "docker", "linux", "bash", "vscode", "android studio", "console", "algorithm"
         ),
         "Education" to listOf(
-            "exam", "examination", "timetable", "syllabus", "assignment", "lecture", "notes",
-            "university", "college", "semester", "gate", "marks", "grade", "chapter", "theorem",
-            "formula", "homework", "quiz", "course", "study", "tutorial", "question", "ncert",
-            "infographic", "cheat sheet", "learn", "explained", "roadmap", "concept", "lesson"
+            "exam", "examination", "timetable", "syllabus", "assignment", "lecture", "study notes",
+            "university", "college", "semester", "gate", "marks", "chapter", "theorem",
+            "formula", "homework", "quiz", "course", "study", "tutorial", "ncert",
+            "infographic", "cheat sheet", "learn", "explained", "roadmap", "concept", "lesson",
+            "classroom", "professor", "textbook", "exam date"
         ),
         "Shopping" to listOf(
-            "cart", "buy now", "add to cart", "shop now", "discount", "% off", "off",
-            "delivery", "order", "mrp", "price", "laptop", "phone", "specs", "processor", "ram",
-            "ssd", "wishlist", "rating", "reviews", "emi", "free delivery", "checkout", "deal",
-            "sale", "coupon", "limited offer", "product", "electronics", "sponsored"
+            "cart", "buy now", "add to cart", "add to bag", "shop now", "discount", "% off",
+            "free delivery", "free shipping", "cash on delivery", "place order", "order now",
+            "mrp", "price", "laptop", "specs", "processor", "ram", "ssd", "wishlist",
+            "reviews", "emi", "checkout", "deal", "sale", "coupon", "limited offer",
+            "product", "electronics", "sponsored", "in stock", "out of stock", "sold by",
+            "seller", "select size", "return policy", "amazon", "flipkart", "myntra",
+            "meesho", "ajio", "nykaa", "blinkit", "zepto", "swiggy", "zomato", "jiomart"
         ),
         "Travel" to listOf(
             "pnr", "irctc", "train", "flight", "boarding", "ticket", "hotel", "booking", "check-in",
@@ -117,15 +128,15 @@ object ScreenshotIntelligence {
     )
 
     private val synonymGroups: List<Set<String>> = listOf(
-        setOf("payment", "paid", "upi", "transaction", "receipt", "transfer", "money", "rupee", "₹", "rs", "bank", "paytm", "gpay", "phonepe"),
+        setOf("payment", "paid", "upi", "transaction", "receipt", "transfer", "money", "rupee", "₹", "rs", "bank", "paytm", "gpay", "phonepe", "bhugtan", "paise", "kharcha", "rasid", "bill"),
         setOf("code", "programming", "python", "kotlin", "java", "error", "bug", "exception", "traceback", "indentation", "syntax", "tutorial"),
-        setOf("laptop", "computer", "pc", "shopping", "product", "price", "buy", "purchase", "order", "amazon", "flipkart", "discount", "deal"),
-        setOf("train", "flight", "ticket", "travel", "booking", "pnr", "irctc", "hotel", "trip", "journey", "delhi", "airport", "station"),
-        setOf("timetable", "schedule", "exam", "examination", "college", "university", "education", "study", "notes", "assignment", "gate", "syllabus"),
-        setOf("meeting", "work", "office", "client", "report", "deadline", "sprint", "agenda", "zoom", "teams"),
-        setOf("chat", "message", "whatsapp", "email", "conversation", "mail", "reply"),
-        setOf("certificate", "document", "id", "form", "passport", "pan", "aadhaar", "resume"),
-        setOf("movie", "music", "song", "series", "netflix", "spotify", "youtube", "entertainment")
+        setOf("laptop", "computer", "pc", "shopping", "product", "price", "buy", "purchase", "order", "amazon", "flipkart", "myntra", "meesho", "discount", "deal", "kharidna", "sasta", "daam"),
+        setOf("train", "flight", "ticket", "travel", "booking", "pnr", "irctc", "hotel", "trip", "journey", "delhi", "airport", "station", "rail", "gaadi", "yatra"),
+        setOf("timetable", "schedule", "exam", "examination", "college", "university", "education", "study", "notes", "assignment", "gate", "syllabus", "padhai", "pariksha"),
+        setOf("meeting", "work", "office", "client", "report", "deadline", "sprint", "agenda", "zoom", "teams", "kaam"),
+        setOf("chat", "message", "whatsapp", "email", "conversation", "mail", "reply", "baat"),
+        setOf("certificate", "document", "id", "form", "passport", "pan", "aadhaar", "resume", "kagaz"),
+        setOf("movie", "music", "song", "series", "netflix", "spotify", "youtube", "entertainment", "film", "gaana")
     )
 
     private val amountRegex = Regex("""(?:₹|Rs\.?|INR|\$)\s?[\d,]+(?:\.\d{1,2})?""", RegexOption.IGNORE_CASE)
@@ -185,6 +196,14 @@ object ScreenshotIntelligence {
         }
 
         if (isAd && (amountRegex.containsMatchIn(ocrText) || combined.contains("off") || combined.contains("shop"))) {
+            scores["Shopping"] = (scores["Shopping"] ?: 0f) + 3.5f
+        }
+
+        // Strong e-commerce signal: known shopping app OR (currency price + shopping cue) beats Education noise
+        val isEcommerceApp = sourceApp in setOf("Amazon", "Flipkart", "Myntra", "Meesho", "Ajio", "Nykaa", "Blinkit", "Zepto", "Swiggy", "Zomato")
+        if (isEcommerceApp) {
+            scores["Shopping"] = (scores["Shopping"] ?: 0f) + 5.0f
+        } else if (amountRegex.containsMatchIn(ocrText) && (combined.contains("cart") || combined.contains("buy") || combined.contains("delivery") || combined.contains("mrp") || combined.contains("off"))) {
             scores["Shopping"] = (scores["Shopping"] ?: 0f) + 3.5f
         }
 
