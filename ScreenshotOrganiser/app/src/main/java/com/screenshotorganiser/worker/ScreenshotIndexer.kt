@@ -44,11 +44,11 @@ object ScreenshotIndexer {
         val db = DatabaseProvider.get(context)
         val dao = db.screenshotDao()
 
-        onStatus("Verifying MobileNetV4 model…")
+        onStatus("Preparing ScreenSnapy…")
         MobileNetV4Engine.ensureInitialized(context)
         val targetModelVersion = MobileNetV4Engine.activeModelVersion(context)
 
-        onStatus("Scanning device screenshots…")
+        onStatus("Scanning screenshots…")
         val found = ScreenshotScanner(context).scan()
         dao.insertIgnoreAll(found)
         if (found.isNotEmpty()) {
@@ -57,7 +57,7 @@ object ScreenshotIndexer {
 
         val pending = dao.getPendingAnalysis(targetModelVersion)
         if (pending.isEmpty()) {
-            onStatus("${found.size} screenshots indexed")
+            onStatus("${found.size} screenshots ready")
             return@withContext IndexProgress(found.size, 0)
         }
 
@@ -79,7 +79,7 @@ object ScreenshotIndexer {
                     break
                 }
 
-                onStatus("Analysing ${processed + 1}/${pending.size}…")
+                onStatus("Organising ${processed + 1}/${pending.size}…")
                 val ok = runCatching {
                     val hashes = DuplicateDetector.computeHashes(context, item.uri)
                     val ocrText = if (item.ocrDone && item.ocrText.isNotEmpty()) {
@@ -123,7 +123,7 @@ object ScreenshotIndexer {
         }
 
         if (!stoppedEarly) {
-            onStatus("${found.size} screenshots indexed ($processed new)")
+            onStatus("${found.size} screenshots ready")
         }
         IndexProgress(found.size, processed, pausedOrLowMem = stoppedEarly)
     }

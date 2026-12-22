@@ -1,5 +1,6 @@
 package com.screenshotorganiser.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -555,6 +556,8 @@ fun CategoriesTab(
 ) {
     val countMap = remember(categoryCounts) { categoryCounts.associate { it.category to it.count } }
 
+    BackHandler(enabled = selectedCategory != null) { onSelectCategory(null) }
+
     AnimatedContent(
         targetState = selectedCategory,
         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
@@ -830,6 +833,8 @@ fun CollectionsTab(
     onSelectScreenshot: (ScreenshotEntity) -> Unit
 ) {
     val suggested = remember(allScreenshots) { ScreenshotIntelligence.suggestCollections(allScreenshots) }
+
+    BackHandler(enabled = selectedCollection != null) { onSelectCollection(null) }
 
     AnimatedContent(
         targetState = selectedCollection,
