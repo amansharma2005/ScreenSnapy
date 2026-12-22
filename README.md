@@ -53,10 +53,6 @@ We all take hundreds of screenshots — payment receipts, shopping deals, colleg
       <img src="docs/screenshots/smart_search.png" alt="Smart Search" width="230" /><br/>
       <sub><b>Smart Search (Any Language)</b></sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/collections.png" alt="Collections and Duplicates" width="230" /><br/>
-      <sub><b>Collections &amp; Duplicates</b></sub>
-    </td>
   </tr>
 </table>
 
