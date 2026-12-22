@@ -56,11 +56,6 @@ We all take hundreds of screenshots — payment receipts, shopping deals, colleg
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/screenshots/gallery_viewer.png" alt="Full-Screen Gallery Viewer" width="240" /><br/>
-  <sub><b>Clean Full-Screen Viewer with Zoom &amp; Quick Actions</b></sub>
-</p>
-
 ---
 
 ## What You Can Do
