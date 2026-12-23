@@ -397,7 +397,6 @@ fun SettingsDialog(
     var geminiKey by remember { mutableStateOf(prefs.geminiApiKey) }
     var autoScan by remember { mutableStateOf(prefs.autoScanEnabled) }
     var indexingPaused by remember { mutableStateOf(prefs.indexingPaused) }
-    var githubRepo by remember { mutableStateOf(prefs.githubRepo) }
     var healthStatus by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
@@ -632,23 +631,11 @@ fun SettingsDialog(
 
                 // 4. App Updates (Last)
                 Text("App updates (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = githubRepo,
-                    onValueChange = {
-                        githubRepo = it
-                        prefs.githubRepo = it
-                        onPrefsChanged()
-                    },
-                    label = { Text("Update source") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
                 OutlinedButton(
                     onClick = {
                         scope.launch {
                             updateStatus = "Checking for updates…"
-                            val res = AppUpdater.checkForUpdate(githubRepo, BuildConfig.VERSION_NAME)
+                            val res = AppUpdater.checkForUpdate(BuildConfig.GITHUB_REPO, BuildConfig.VERSION_NAME)
                             res.fold(
                                 onSuccess = { info ->
                                     if (info != null) {
