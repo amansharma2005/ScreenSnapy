@@ -2,6 +2,7 @@ package com.screenshotorganiser.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,6 +13,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
 
 data class UpdateInfo(
     val versionName: String,
@@ -22,6 +25,19 @@ data class UpdateInfo(
 
 object AppUpdater {
     private val repoRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
+    private const val MAX_APK_BYTES = 200L * 1024L * 1024L // 200 MB cap
+    private val allowedApkHosts = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+
+    fun isAllowedApkUrl(rawUrl: String): Boolean {
+        val parsed = runCatching { URL(rawUrl) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host in allowedApkHosts
+    }
 
     fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
         val remote = parseSemver(remoteTag) ?: return false
@@ -47,12 +63,13 @@ object AppUpdater {
                 require(repoRegex.matches(cleanRepo)) { "Set GitHub repo as owner/repo in Settings" }
 
                 val url = URL("https://api.github.com/repos/$cleanRepo/releases/latest")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                val conn = (url.openConnection() as HttpsURLConnection).apply {
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     connectTimeout = 6000
                     readTimeout = 8000
                     setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "ScreenshotOrganiser-Android")
+                    setRequestProperty("User-Agent", "ScreenSnapy-Android")
                 }
                 try {
                     if (conn.responseCode == 404) return@runCatching null
@@ -68,13 +85,13 @@ object AppUpdater {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
                         val dl = asset.optString("browser_download_url", "")
-                        if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                        if (name.endsWith(".apk", ignoreCase = true) && isAllowedApkUrl(dl)) {
                             apkUrl = dl
                             apkSize = asset.optLong("size", 0L)
                             break
                         }
                     }
-                    if (apkUrl.isEmpty()) return@runCatching null
+                    if (apkUrl.isEmpty() || apkSize > MAX_APK_BYTES) return@runCatching null
 
                     UpdateInfo(
                         versionName = tag.removePrefix("v").removePrefix("V"),
@@ -94,20 +111,16 @@ object AppUpdater {
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            require(apkUrl.startsWith("https://")) { "Only HTTPS APK downloads are allowed" }
+            require(isAllowedApkUrl(apkUrl)) { "Untrusted or non-HTTPS APK download URL" }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, "ScreenshotOrganiser-update.apk")
+            val outFile = File(dir, "ScreenSnapy-update.apk")
             if (outFile.exists()) outFile.delete()
 
-            val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 10000
-                readTimeout = 30000
-                setRequestProperty("User-Agent", "ScreenshotOrganiser-Android")
-            }
+            val conn = openVerifiedHttpsDownload(apkUrl)
             try {
                 if (conn.responseCode !in 200..299) error("Download failed (HTTP ${conn.responseCode})")
                 val total = conn.contentLengthLong
+                if (total > MAX_APK_BYTES) error("APK exceeds safe size limit")
                 var downloaded = 0L
                 conn.inputStream.use { input ->
                     outFile.outputStream().use { output ->
@@ -115,11 +128,20 @@ object AppUpdater {
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
-                            output.write(buf, 0, read)
                             downloaded += read
+                            if (downloaded > MAX_APK_BYTES) {
+                                outFile.delete()
+                                error("APK exceeds safe size limit")
+                            }
+                            output.write(buf, 0, read)
                             if (total > 0) onProgress((downloaded.toFloat() / total).coerceIn(0f, 1f))
                         }
                     }
+                }
+                // Cryptographically verify package name & signing certificate before installing
+                if (!verifyDownloadedApk(context, outFile)) {
+                    outFile.delete()
+                    error("APK signature verification failed — update rejected for your safety")
                 }
                 onProgress(1f)
                 outFile
@@ -130,10 +152,71 @@ object AppUpdater {
     }
 
     /**
+     * Follows up to 3 HTTPS-only redirects across trusted GitHub CDN hosts so a redirect
+     * can never downgrade to HTTP or bounce to an untrusted domain.
+     */
+    private fun openVerifiedHttpsDownload(initialUrl: String): HttpsURLConnection {
+        var current = initialUrl
+        repeat(4) {
+            require(isAllowedApkUrl(current)) { "Redirected to untrusted host" }
+            val conn = (URL(current).openConnection() as HttpsURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 10000
+                readTimeout = 30000
+                setRequestProperty("User-Agent", "ScreenSnapy-Android")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location").orEmpty()
+                conn.disconnect()
+                require(loc.isNotBlank()) { "Invalid redirect" }
+                current = loc
+            } else {
+                return conn
+            }
+        }
+        error("Too many redirects")
+    }
+
+    /**
+     * Verifies the downloaded APK has the exact same applicationId AND signing certificate SHA-256
+     * digest as the currently installed ScreenSnapy binary (OWASP MASVS-CODE).
+     */
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApk(context: Context, apkFile: File): Boolean = runCatching {
+        val pm = context.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+        if (archiveInfo.packageName != context.packageName) return false
+
+        val installedDigests = signingCertSha256Digests(installedInfo)
+        val archiveDigests = signingCertSha256Digests(archiveInfo)
+        installedDigests.isNotEmpty() && installedDigests == archiveDigests
+    }.getOrDefault(false)
+
+    private fun signingCertSha256Digests(pkgInfo: android.content.pm.PackageInfo): Set<String> {
+        val signingInfo = pkgInfo.signingInfo ?: return emptySet()
+        val sigs = if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo.signingCertificateHistory
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /**
      * Returns true if the installer was launched, or false if the user was sent to
      * "Install unknown apps" permission settings first.
      */
     fun installApk(context: Context, apkFile: File): Boolean {
+        if (!verifyDownloadedApk(context, apkFile)) {
+            apkFile.delete()
+            return false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -153,4 +236,3 @@ object AppUpdater {
         return true
     }
 }
-

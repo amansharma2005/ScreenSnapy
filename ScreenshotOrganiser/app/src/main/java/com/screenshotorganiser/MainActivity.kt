@@ -20,18 +20,17 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,11 +48,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.screenshotorganiser.ai.CloudAiClient
-import com.screenshotorganiser.ai.DuplicateDetector
 import com.screenshotorganiser.ai.ScoredScreenshot
 import com.screenshotorganiser.ai.ScreenshotIntelligence
-import com.screenshotorganiser.ai.VisualMatch
-import com.screenshotorganiser.ai.VisualSimilarityEngine
 import com.screenshotorganiser.data.*
 import com.screenshotorganiser.ui.*
 import com.screenshotorganiser.update.AppUpdater
@@ -61,6 +57,7 @@ import com.screenshotorganiser.update.UpdateInfo
 import com.screenshotorganiser.worker.ScreenshotIndexer
 import com.screenshotorganiser.worker.SyncProgressState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,8 +67,17 @@ class MainActivity : ComponentActivity() {
 
     private var pendingTrashUris: List<String> = emptyList()
 
+    private fun hasMediaPermission(): Boolean {
+        val full = ContextCompat.checkSelfPermission(this, imagePermission) == PackageManager.PERMISSION_GRANTED
+        if (full) return true
+        // Android 14+ (API 34+): allow partial user-selected photo access instead of blocking on PermissionScreen
+        return Build.VERSION.SDK_INT >= 34 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+    }
+
     private val permissionLauncher: ActivityResultLauncher<String> =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            val granted = hasMediaPermission()
             setContent {
                 StitchTheme {
                     val updateStatusBar: (Boolean) -> Unit = { darkBg ->
@@ -120,7 +126,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val granted = ContextCompat.checkSelfPermission(this, imagePermission) == PackageManager.PERMISSION_GRANTED
+        val granted = hasMediaPermission()
         val willPlaySplash = granted && !SplashSessionState.hasPlayed
         // Match dark splash background immediately on cold boot (zero white flash), then switch to light bars for Home
         enableEdgeToEdge(
@@ -256,24 +262,14 @@ private fun ScreenSnapyApp(
         }
     }
     var showSettings by remember { mutableStateOf(false) }
-    var showDuplicates by remember { mutableStateOf(false) }
     var showCreateCollection by remember { mutableStateOf(false) }
-    var similarMatches by remember { mutableStateOf<List<VisualMatch>?>(null) }
     var pendingDeleteScreenshot by remember { mutableStateOf<ScreenshotEntity?>(null) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionEntity?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
 
-    val pHashThreshold = remember(prefsVersion) { prefs.pHashDuplicateThreshold }
     val cloudEnabled = remember(prefsVersion) { prefs.cloudAiEnabled }
     val geminiApiKey = remember(prefsVersion) { prefs.geminiApiKey }
     val geminiModel = remember(prefsVersion) { prefs.geminiModel }
-
-    val duplicateGroups = remember(screenshots, pHashThreshold) {
-        DuplicateDetector.findDuplicateGroups(screenshots, similarityThreshold = pHashThreshold)
-    }
-    val duplicateUris = remember(duplicateGroups) {
-        duplicateGroups.flatMapTo(HashSet()) { grp -> grp.items.map { it.uri } }
-    }
 
     val collectionThumbnails = remember(allCollectionItems) {
         allCollectionItems.groupBy({ it.collectionId }, { it.screenshotUri })
@@ -289,6 +285,22 @@ private fun ScreenSnapyApp(
 
     fun runScan(ignoreCooldown: Boolean = false) {
         ScreenshotIndexer.triggerScanAsync(context, ignoreCooldown = ignoreCooldown)
+    }
+
+    fun runManualRefresh() {
+        scope.launch {
+            if (prefs.indexingPaused) {
+                Toast.makeText(context, "Scanning is paused in Settings", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val result = ScreenshotIndexer.scanAndIndex(context, ignoreCooldown = false, nudgeMediaStore = true)
+            val msg = when {
+                result.newlyAddedCount > 0 -> "Found ${result.newlyAddedCount} new item${if (result.newlyAddedCount == 1) "" else "s"}"
+                result.total == 0 -> "No screenshots found yet"
+                else -> "Up to date • ${result.total} item${if (result.total == 1) "" else "s"}"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun commitSearch(q: String) {
@@ -346,7 +358,9 @@ private fun ScreenSnapyApp(
         }
     }
 
-    LaunchedEffect(searchQuery, screenshots, cloudEnabled, geminiApiKey) {
+    LaunchedEffect(activeTab, searchQuery, screenshots, cloudEnabled, geminiApiKey) {
+        // Avoid burning CPU re-ranking search results while user is on Home / Categories / Collections
+        if (activeTab != NavTab.Search && searchQuery.isBlank()) return@LaunchedEffect
         if (searchQuery.isBlank()) {
             isSearching = false
             searchResults = screenshots.map { ScoredScreenshot(it, 1.0) }
@@ -400,8 +414,17 @@ private fun ScreenSnapyApp(
         ) {
             AnimatedContent(
                 targetState = activeTab,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "tab_crossfade",
+                transitionSpec = {
+                    val movingRight = targetState.ordinal >= initialState.ordinal
+                    val slideIn = slideInHorizontally(
+                        animationSpec = tween(240, easing = FastOutSlowInEasing)
+                    ) { width -> if (movingRight) width / 6 else -width / 6 }
+                    val slideOut = slideOutHorizontally(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                    ) { width -> if (movingRight) -width / 6 else width / 6 }
+                    (slideIn + fadeIn(tween(220))) togetherWith (slideOut + fadeOut(tween(160)))
+                },
+                label = "tab_slide_transition",
                 modifier = Modifier.fillMaxSize()
             ) { tab ->
                 when (tab) {
@@ -409,20 +432,17 @@ private fun ScreenSnapyApp(
                         screenshots = screenshots,
                         snapCleanQueue = snapCleanQueue,
                         pendingDeletion = pendingDeletion,
-                        duplicateUris = duplicateUris,
                         canUndoSnapClean = snapCleanUndoStack.isNotEmpty(),
                         categoryCounts = categoryCounts,
                         favourites = favourites,
                         collections = collections,
                         collectionCounts = collectionCounts,
-                        duplicateCount = duplicateGroups.size,
                         syncState = syncState,
                         queuedCloudCount = queuedCloudCount,
                         cloudEnabled = cloudEnabled && geminiApiKey.isNotBlank(),
                         hideBrandDuringSplash = showSplash,
                         onHeaderAnchorMeasured = { headerAnchor = it },
                         onOpenSettings = { showSettings = true },
-                        onOpenDuplicates = { showDuplicates = true },
                         onSubmitQuickSearch = { q ->
                             searchQuery = q
                             commitSearch(q)
@@ -463,7 +483,7 @@ private fun ScreenSnapyApp(
                             scope.launch(Dispatchers.IO) { dao.resetKeptForReview() }
                         },
                         onOpenPendingDeletion = { showPendingDeletion = true },
-                        onRefresh = { runScan(ignoreCooldown = false) },
+                        onRefresh = { runManualRefresh() },
                         onRetryQueuedSync = { runScan(ignoreCooldown = true) },
                         onSelectScreenshot = { selectedScreenshotUri = it.uri }
                     )
@@ -491,7 +511,6 @@ private fun ScreenSnapyApp(
                         collections = collections,
                         collectionThumbnails = collectionThumbnails,
                         allScreenshots = screenshots,
-                        duplicateGroups = duplicateGroups,
                         selectedCollection = selectedCollection,
                         selectedCollectionItems = selectedCollectionItems,
                         onSelectCollection = { selectedCollection = it },
@@ -503,7 +522,6 @@ private fun ScreenSnapyApp(
                                 items.forEach { colDao.addItem(CollectionItemCrossRef(id, it.uri)) }
                             }
                         },
-                        onOpenDuplicates = { showDuplicates = true },
                         onSelectScreenshot = { selectedScreenshotUri = it.uri }
                     )
 
@@ -514,13 +532,15 @@ private fun ScreenSnapyApp(
                 }
             }
 
-            // Floating Matte-Obsidian Pill Navigation Dock
-            FloatingPillNavBar(
-                activeTab = activeTab,
-                onSelect = { activeTab = it },
+            // Sculpted Floating Notched Sliding Tab Bar with half-raised SmartSearch AI circle
+            SculptedSlidingNavBar(
+                activeIndex = activeTab.ordinal,
+                onSelectIndex = { idx ->
+                    NavTab.entries.getOrNull(idx)?.let { activeTab = it }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
 
@@ -542,18 +562,6 @@ private fun ScreenSnapyApp(
                 cloudEnabled = cloudEnabled && geminiApiKey.isNotBlank() &&
                     selectedScreenshot.imageType in ImageTypeClassifier.CLOUD_ELIGIBLE_TYPES,
                 onDismiss = { selectedScreenshotUri = null },
-                onFindSimilar = {
-                    val target = selectedScreenshot
-                    scope.launch {
-                        val candidates = withContext(Dispatchers.IO) {
-                            dao.getOtherScreenshots(target.uri)
-                        }
-                        similarMatches = VisualSimilarityEngine.findSimilar(
-                            target = target,
-                            candidates = candidates
-                        )
-                    }
-                },
                 onToggleFavourite = { fav ->
                     scope.launch(Dispatchers.IO) { dao.setFavourite(selectedScreenshot.uri, fav) }
                 },
@@ -651,8 +659,11 @@ private fun ScreenSnapyApp(
             SettingsDialog(
                 prefs = prefs,
                 totalCount = screenshots.size,
-                duplicateGroupCount = duplicateGroups.size,
                 onAutoScanChanged = { enabled -> ScreenshotIndexer.schedulePeriodic(context, enabled) },
+                onGalleryFoldersChanged = {
+                    prefsVersion++
+                    runScan(ignoreCooldown = false)
+                },
                 onPrefsChanged = { prefsVersion++ },
                 onUpdateFound = { info ->
                     showSettings = false
@@ -684,14 +695,6 @@ private fun ScreenSnapyApp(
             )
         }
 
-        if (showDuplicates) {
-            DuplicatesDialog(
-                groups = duplicateGroups,
-                onRequestDelete = onRequestSafeTrash,
-                onDismiss = { showDuplicates = false }
-            )
-        }
-
         if (showCreateCollection) {
             CreateCollectionDialog(
                 onCreate = { name ->
@@ -706,77 +709,6 @@ private fun ScreenSnapyApp(
                 update = availableUpdate!!,
                 onDismiss = { availableUpdate = null }
             )
-        }
-
-        if (similarMatches != null) {
-            SimilarScreenshotsDialog(
-                matches = similarMatches!!,
-                onSelect = { selectedScreenshotUri = it.uri },
-                onDismiss = { similarMatches = null }
-            )
-        }
-    }
-}
-
-@Composable
-private fun FloatingPillNavBar(
-    activeTab: NavTab,
-    onSelect: (NavTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = CircleShape,
-        color = StitchColors.InverseSurface,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-        shadowElevation = 12.dp
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NavTab.entries.forEach { tab ->
-                val selected = activeTab == tab
-                val bgColor by animateColorAsState(
-                    targetValue = if (selected) StitchColors.SurfaceContainerLowest else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "nav_pill_bg"
-                )
-                val tint by animateColorAsState(
-                    targetValue = if (selected) StitchColors.OnSurface else StitchColors.InverseOnSurface.copy(alpha = 0.68f),
-                    animationSpec = tween(180),
-                    label = "nav_pill_tint"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(bgColor)
-                        .clickable { onSelect(tab) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (tab == NavTab.Search) {
-                        AnimatedThreeStarIcon(tint = tint, size = 22.dp)
-                    } else {
-                        val icon = when (tab) {
-                            NavTab.Home -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
-                            NavTab.Categories -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
-                            NavTab.Collections -> if (selected) Icons.Filled.FolderSpecial else Icons.Outlined.FolderSpecial
-                            NavTab.Favourites -> if (selected) Icons.Filled.Star else Icons.Outlined.StarOutline
-                            NavTab.Search -> Icons.Outlined.AutoAwesome
-                        }
-                        Icon(
-                            icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
         }
     }
 }

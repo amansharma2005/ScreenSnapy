@@ -1,12 +1,13 @@
 package com.screenshotorganiser
 
-import com.screenshotorganiser.ai.DuplicateDetector
 import com.screenshotorganiser.ai.ParsedQueryFilters
 import com.screenshotorganiser.ai.ScreenshotIntelligence
-import com.screenshotorganiser.ai.VisualSimilarityEngine
 import com.screenshotorganiser.data.ImageTypeClassifier
 import com.screenshotorganiser.data.ScreenshotEntity
+import com.screenshotorganiser.data.ScreenshotScanner
+import com.screenshotorganiser.update.AppUpdater
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,19 +46,6 @@ class ScreenshotIntelligenceTest {
         val empty = ScreenshotIntelligence.analyze("", "Screenshot_blank.png")
         assertEquals("Uncategorised", empty.category)
         assertTrue(empty.needsReview)
-    }
-
-    @Test
-    fun visualSimilarityMatchesExactAndPerceptuallySimilarOnly() {
-        val target = ScreenshotEntity("u1", "a.png", 1, null, 100, 100, sha256 = "aaa", pHash = 0x0F0F0F0FL)
-        val exact = ScreenshotEntity("u2", "b.png", 2, null, 100, 100, sha256 = "aaa", pHash = 0x0F0F0F0FL)
-        val similar = ScreenshotEntity("u3", "c.png", 3, null, 100, 100, sha256 = "bbb", pHash = 0x0F0F0F0EL) // 1 bit diff
-        val different = ScreenshotEntity("u4", "d.png", 4, null, 100, 100, sha256 = "ccc", pHash = 0xF0F0F0F0L) // 32 bits diff
-
-        val matches = VisualSimilarityEngine.findSimilar(target, listOf(target, exact, similar, different))
-        assertEquals(2, matches.size)
-        assertEquals("u2", matches[0].item.uri)
-        assertEquals("u3", matches[1].item.uri)
     }
 
     @Test
@@ -171,20 +159,6 @@ class ScreenshotIntelligenceTest {
     }
 
     @Test
-    fun duplicateDetectorGroupsExactAndSimilar() {
-        val a = ScreenshotEntity("u1", "a.png", 1, null, 100, 100, sha256 = "deadbeef", pHash = 0b10101010L)
-        val b = ScreenshotEntity("u2", "b.png", 2, null, 100, 100, sha256 = "deadbeef", pHash = 0b10101010L)
-        val c = ScreenshotEntity("u3", "c.png", 3, null, 100, 100, sha256 = "1111", pHash = 0b11110000L)
-        val d = ScreenshotEntity("u4", "d.png", 4, null, 100, 100, sha256 = "2222", pHash = 0b11110011L) // 2 bits diff
-
-        assertEquals(2, DuplicateDetector.hammingDistance(c.pHash!!, d.pHash!!))
-        val groups = DuplicateDetector.findDuplicateGroups(listOf(a, b, c, d))
-        assertEquals(2, groups.size)
-        assertEquals("Exact duplicate", groups[0].reason)
-        assertEquals("Visually similar", groups[1].reason)
-    }
-
-    @Test
     fun imageTypeClassifierSeparatesGallerySourcesWithoutGuessing() {
         assertEquals("Screenshot", ImageTypeClassifier.classify("Pictures/Screenshots/", "Screenshot_20261221.png"))
         assertEquals(
@@ -222,6 +196,32 @@ class ScreenshotIntelligenceTest {
         assertTrue(ImageTypeClassifier.formatCaptureDate(taken).contains("2026"))
         assertEquals("2.5 MB", ImageTypeClassifier.formatStorageSize((2.5 * 1024 * 1024).toLong()))
         assertEquals("0 KB", ImageTypeClassifier.formatStorageSize(0L))
+    }
+
+    @Test
+    fun defaultScanScopeIncludesOnlyScreenshotsUntilOtherFoldersEnabled() {
+        assertTrue(ScreenshotScanner.isScreenshotEntry("Pictures/Screenshots/", "Screenshot_20261221.png", "Screenshots"))
+        assertTrue(ScreenshotScanner.isScreenshotEntry("DCIM/Screenshots/", "screen_01.png", "Screenshots"))
+        assertFalse(ScreenshotScanner.isScreenshotEntry("DCIM/Camera/", "PXL_20261222_101010.jpg", "Camera"))
+        assertFalse(ScreenshotScanner.isScreenshotEntry("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/", "IMG-20261212-WA0001.jpg", "WhatsApp Images"))
+        assertFalse(ScreenshotScanner.isScreenshotEntry("Pictures/Instagram/", "IMG_1234.jpg", "Instagram"))
+
+        // Camera photos saved to either DCIM/Camera/ or AOSP Pictures/IMG_* unify under Camera album
+        val dcimCam = ScreenshotScanner.resolveAlbum("DCIM/Camera/", "PXL_20261215_093000.jpg", "11", "Camera")
+        val aospCam = ScreenshotScanner.resolveAlbum("Pictures/", "IMG_20261223_113922.jpg", "22", "Pictures")
+        assertEquals(ScreenshotScanner.ALBUM_CAMERA, dcimCam.first)
+        assertEquals(ScreenshotScanner.ALBUM_CAMERA, aospCam.first)
+        assertEquals("Camera", aospCam.second)
+    }
+
+    @Test
+    fun updaterEnforcesHttpsTrustedGitHubHostsAndSemver() {
+        assertTrue(AppUpdater.isAllowedApkUrl("https://github.com/amansharma2005/ScreenSnapy/releases/download/v0.6.0/ScreenSnapy-v0.6.0.apk"))
+        assertTrue(AppUpdater.isAllowedApkUrl("https://objects.githubusercontent.com/github-production-release-asset/12345.apk"))
+        assertFalse(AppUpdater.isAllowedApkUrl("http://github.com/amansharma2005/ScreenSnapy/releases/download/v0.6.0/app.apk"))
+        assertFalse(AppUpdater.isAllowedApkUrl("https://evil.example.com/ScreenSnapy.apk"))
+        assertTrue(AppUpdater.isNewerVersion("v0.6.0", "0.5.0"))
+        assertFalse(AppUpdater.isNewerVersion("v0.5.0", "0.5.0"))
     }
 }
 

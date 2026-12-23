@@ -10,8 +10,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 data class GeminiAnalysisResult(
     val category: String,
@@ -198,9 +198,10 @@ object CloudAiClient {
         }
 
     private fun callInteractions(apiKey: String, payload: JSONObject): String {
-        val conn = (URL(INTERACTIONS_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(INTERACTIONS_URL).openConnection() as HttpsURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            instanceFollowRedirects = false // Never forward x-goog-api-key header across redirects
             connectTimeout = 8000
             readTimeout = 25000
             setRequestProperty("Content-Type", "application/json")
@@ -278,7 +279,10 @@ object CloudAiClient {
             while (bounds.outWidth / (sample * 2) >= maxDim || bounds.outHeight / (sample * 2) >= maxDim) {
                 sample *= 2
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 ?: return@runCatching null
 

@@ -35,21 +35,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.screenshotorganiser.BuildConfig
 import com.screenshotorganiser.ai.CloudAiClient
-import com.screenshotorganiser.ai.DuplicateGroup
 import com.screenshotorganiser.ai.ScreenshotIntelligence
-import com.screenshotorganiser.ai.VisualMatch
 import com.screenshotorganiser.data.CollectionEntity
+import com.screenshotorganiser.data.GalleryAlbum
 import com.screenshotorganiser.data.PreferencesStore
 import com.screenshotorganiser.data.ScreenshotEntity
+import com.screenshotorganiser.data.ScreenshotScanner
 import com.screenshotorganiser.update.AppUpdater
 import com.screenshotorganiser.update.UpdateInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Clean full-screen gallery viewer with pinch-to-zoom, pan, double-tap zoom,
- * and a minimal bottom icon bar (Star, Pin, Find Similar, Collection, Delete, More).
+ * and a minimal bottom icon bar (Star, Pin, Collection, Recycle Bin, More).
  */
 @Composable
 fun GalleryImageViewerDialog(
@@ -58,7 +61,6 @@ fun GalleryImageViewerDialog(
     memberCollectionIds: List<Long>,
     cloudEnabled: Boolean,
     onDismiss: () -> Unit,
-    onFindSimilar: () -> Unit,
     onToggleFavourite: (Boolean) -> Unit,
     onTogglePin: (Boolean) -> Unit,
     onChangeCategory: (String) -> Unit,
@@ -119,8 +121,14 @@ fun GalleryImageViewerDialog(
                 },
             contentAlignment = Alignment.Center
         ) {
+            val viewerImageRequest = remember(item.uri) {
+                ImageRequest.Builder(context)
+                    .data(item.uri)
+                    .size(1440, 2560)
+                    .build()
+            }
             AsyncImage(
-                model = item.uri,
+                model = viewerImageRequest,
                 contentDescription = item.displayName,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -221,11 +229,6 @@ fun GalleryImageViewerDialog(
                         contentDescription = "Pin",
                         highlighted = item.isPinned,
                         onClick = { onTogglePin(!item.isPinned) }
-                    )
-                    GalleryActionIcon(
-                        icon = Icons.Outlined.ImageSearch,
-                        contentDescription = "Find similar",
-                        onClick = onFindSimilar
                     )
                     GalleryActionIcon(
                         icon = Icons.Outlined.FolderSpecial,
@@ -381,12 +384,13 @@ fun ConfirmDeleteDialog(
 fun SettingsDialog(
     prefs: PreferencesStore,
     totalCount: Int,
-    duplicateGroupCount: Int,
     onAutoScanChanged: (Boolean) -> Unit,
+    onGalleryFoldersChanged: () -> Unit,
     onPrefsChanged: () -> Unit,
     onUpdateFound: (UpdateInfo) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var cloudEnabled by remember { mutableStateOf(prefs.cloudAiEnabled) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnlyCloud) }
@@ -397,6 +401,19 @@ fun SettingsDialog(
     var healthStatus by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
+    // Auto-fetch all gallery folders/albums present on the user's phone
+    var galleryAlbums by remember { mutableStateOf<List<GalleryAlbum>>(emptyList()) }
+    var loadingAlbums by remember { mutableStateOf(true) }
+    var enabledBuckets by remember { mutableStateOf(prefs.enabledGalleryBuckets) }
+    var foldersExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        galleryAlbums = withContext(Dispatchers.IO) {
+            ScreenshotScanner(context).listGalleryAlbums()
+        }
+        loadingAlbums = false
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StitchColors.SurfaceContainerLowest,
@@ -404,14 +421,17 @@ fun SettingsDialog(
         title = { Text("Settings", style = MaterialTheme.typography.headlineMedium) },
         text = {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
+                Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    "$totalCount screenshots • $duplicateGroupCount duplicate group${if (duplicateGroupCount == 1) "" else "s"}",
+                    "$totalCount item${if (totalCount == 1) "" else "s"} in library",
                     style = MaterialTheme.typography.bodySmall
                 )
 
+                // 1. Scanning Controls (Top)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto scan screenshots", style = MaterialTheme.typography.titleSmall)
@@ -439,6 +459,114 @@ fun SettingsDialog(
 
                 HorizontalDivider(color = StitchColors.OutlineVariant)
 
+                // 2. Gallery Folders Selection (Middle — properly labeled & expandable)
+                val extraEnabledCount = remember(galleryAlbums, enabledBuckets) {
+                    galleryAlbums.count { !it.isScreenshotAlbum && it.bucketId in enabledBuckets }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Phone gallery folders", style = MaterialTheme.typography.titleSmall)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = StitchColors.Surface,
+                        border = StitchColors.GhostBorder,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { foldersExpanded = !foldersExpanded }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        if (extraEnabledCount == 0) "Screenshots only (Default)"
+                                        else "Screenshots + $extraEnabledCount extra folder${if (extraEnabledCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (foldersExpanded) "Select folders to include in SnapClean & Library"
+                                        else "Tap to include Camera, WhatsApp, or other folders",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Icon(
+                                    if (foldersExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (foldersExpanded) "Collapse folders" else "Expand folders",
+                                    tint = StitchColors.OnSurfaceVariant
+                                )
+                            }
+
+                            if (foldersExpanded) {
+                                HorizontalDivider(color = StitchColors.OutlineVariant)
+                                if (loadingAlbums) {
+                                    Text("Loading your phone folders…", style = MaterialTheme.typography.bodySmall)
+                                } else if (galleryAlbums.isEmpty()) {
+                                    Text("No gallery folders found yet.", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    galleryAlbums.forEach { album ->
+                                        val isChecked = album.isScreenshotAlbum || album.bucketId in enabledBuckets
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !album.isScreenshotAlbum) {
+                                                    val next = if (album.bucketId in enabledBuckets) {
+                                                        enabledBuckets - album.bucketId
+                                                    } else {
+                                                        enabledBuckets + album.bucketId
+                                                    }
+                                                    enabledBuckets = next
+                                                    prefs.enabledGalleryBuckets = next
+                                                    onGalleryFoldersChanged()
+                                                }
+                                                .padding(vertical = 2.dp, horizontal = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                enabled = !album.isScreenshotAlbum,
+                                                onCheckedChange = { checked ->
+                                                    if (!album.isScreenshotAlbum) {
+                                                        val next = if (checked) enabledBuckets + album.bucketId else enabledBuckets - album.bucketId
+                                                        enabledBuckets = next
+                                                        prefs.enabledGalleryBuckets = next
+                                                        onGalleryFoldersChanged()
+                                                    }
+                                                }
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    album.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    buildString {
+                                                        append("${album.photoCount} photo${if (album.photoCount == 1) "" else "s"}")
+                                                        if (album.isScreenshotAlbum) append(" • Always on")
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = StitchColors.OutlineVariant)
+
+                // 3. Cloud Smart Search & API Key (Right before Check for updates)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Cloud Smart Search", style = MaterialTheme.typography.titleSmall)
@@ -502,6 +630,7 @@ fun SettingsDialog(
 
                 HorizontalDivider(color = StitchColors.OutlineVariant)
 
+                // 4. App Updates (Last)
                 Text("App updates (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
                     value = githubRepo,
@@ -545,115 +674,6 @@ fun SettingsDialog(
             Button(onClick = onDismiss, shape = CircleShape) { Text("Done") }
         }
     )
-}
-
-@Composable
-fun DuplicatesDialog(
-    groups: List<DuplicateGroup>,
-    onRequestDelete: (List<String>) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val selectedUris = remember { mutableStateMapOf<String, Boolean>() }
-    var pendingConfirm by remember { mutableStateOf<List<String>?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StitchColors.SurfaceContainerLowest,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("Duplicate screenshots (${groups.size})", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            if (groups.isEmpty()) {
-                Text("No duplicate screenshots found.", style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Column(
-                    Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        "Select copies you want to remove.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    groups.forEach { group ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = StitchColors.SurfaceContainerLow,
-                            border = StitchColors.GhostBorder
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "${group.reason} (${group.items.size} copies)",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                group.items.forEachIndexed { idx, item ->
-                                    val checked = selectedUris[item.uri] == true
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable { selectedUris[item.uri] = !checked },
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = { selectedUris[item.uri] = it }
-                                        )
-                                        AsyncImage(
-                                            model = item.uri,
-                                            contentDescription = item.displayName,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(8.dp)),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(item.category, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                            Text(
-                                                if (idx == 0) "Newest copy" else "Older copy",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = StitchColors.OnSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val toDelete = selectedUris.filterValues { it }.keys.toList()
-            if (toDelete.isNotEmpty()) {
-                Button(
-                    onClick = { pendingConfirm = toDelete },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = StitchColors.Error)
-                ) { Text("Recycle Bin (${toDelete.size})") }
-            } else {
-                Button(onClick = onDismiss, shape = CircleShape) { Text("Close") }
-            }
-        },
-        dismissButton = {
-            if (selectedUris.any { it.value }) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        }
-    )
-
-    if (pendingConfirm != null) {
-        ConfirmDeleteDialog(
-            title = "Move ${pendingConfirm!!.size} image${if (pendingConfirm!!.size == 1) "" else "s"} to Recycle Bin?",
-            message = "Selected images will be moved to your phone's Recycle Bin and will not be permanently deleted.",
-            confirmLabel = "Move to Recycle Bin",
-            onConfirm = {
-                onRequestDelete(pendingConfirm!!)
-                onDismiss()
-            },
-            onDismiss = { pendingConfirm = null }
-        )
-    }
 }
 
 @Composable
@@ -758,46 +778,6 @@ fun UpdateAvailableDialog(
             if (!downloading) {
                 TextButton(onClick = onDismiss) { Text("Later") }
             }
-        }
-    )
-}
-
-@Composable
-fun SimilarScreenshotsDialog(
-    matches: List<VisualMatch>,
-    onSelect: (ScreenshotEntity) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StitchColors.SurfaceContainerLowest,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("Similar screenshots (${matches.size})", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (matches.isEmpty()) {
-                    Text("No visually similar screenshots found.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    TwoColumnGrid(matches.map { it.item }) { item ->
-                        StitchScreenshotCard(
-                            item = item,
-                            imageHeight = 112,
-                            onClick = {
-                                onDismiss()
-                                onSelect(item)
-                            }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss, shape = CircleShape) { Text("Close") }
         }
     )
 }

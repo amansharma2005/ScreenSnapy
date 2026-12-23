@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -55,30 +56,32 @@ fun AnimatedThreeStarIcon(
     val s2 = pulse((2.0 * PI / 3.0).toFloat())
     val s3 = pulse((4.0 * PI / 3.0).toFloat())
 
+    val starPath = remember { Path() }
+
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        drawFourPointStar(cx = w * 0.36f, cy = h * 0.56f, radius = w * 0.30f * s1, color = tint.copy(alpha = 0.45f + 0.55f * s1))
-        drawFourPointStar(cx = w * 0.72f, cy = h * 0.28f, radius = w * 0.20f * s2, color = tint.copy(alpha = 0.45f + 0.55f * s2))
-        drawFourPointStar(cx = w * 0.74f, cy = h * 0.72f, radius = w * 0.14f * s3, color = tint.copy(alpha = 0.45f + 0.55f * s3))
+        drawFourPointStar(starPath, cx = w * 0.36f, cy = h * 0.56f, radius = w * 0.30f * s1, color = tint.copy(alpha = 0.45f + 0.55f * s1))
+        drawFourPointStar(starPath, cx = w * 0.72f, cy = h * 0.28f, radius = w * 0.20f * s2, color = tint.copy(alpha = 0.45f + 0.55f * s2))
+        drawFourPointStar(starPath, cx = w * 0.74f, cy = h * 0.72f, radius = w * 0.14f * s3, color = tint.copy(alpha = 0.45f + 0.55f * s3))
     }
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFourPointStar(
+    path: Path,
     cx: Float,
     cy: Float,
     radius: Float,
     color: Color
 ) {
     val inner = radius * 0.28f
-    val path = Path().apply {
-        moveTo(cx, cy - radius)
-        quadraticTo(cx + inner * 0.3f, cy - inner * 0.3f, cx + radius, cy)
-        quadraticTo(cx + inner * 0.3f, cy + inner * 0.3f, cx, cy + radius)
-        quadraticTo(cx - inner * 0.3f, cy + inner * 0.3f, cx - radius, cy)
-        quadraticTo(cx - inner * 0.3f, cy - inner * 0.3f, cx, cy - radius)
-        close()
-    }
+    path.reset()
+    path.moveTo(cx, cy - radius)
+    path.quadraticTo(cx + inner * 0.3f, cy - inner * 0.3f, cx + radius, cy)
+    path.quadraticTo(cx + inner * 0.3f, cy + inner * 0.3f, cx, cy + radius)
+    path.quadraticTo(cx - inner * 0.3f, cy + inner * 0.3f, cx - radius, cy)
+    path.quadraticTo(cx - inner * 0.3f, cy - inner * 0.3f, cx, cy - radius)
+    path.close()
     drawPath(path, color = color)
 }
 

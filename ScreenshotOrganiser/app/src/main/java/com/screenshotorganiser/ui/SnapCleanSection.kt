@@ -1,5 +1,6 @@
 package com.screenshotorganiser.ui
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -72,7 +73,6 @@ private fun imageTypeIcon(imageType: String): ImageVector = when (imageType) {
 fun SnapCleanSection(
     queue: List<ScreenshotEntity>,
     pendingDeletion: List<ScreenshotEntity>,
-    duplicateUris: Set<String>,
     totalLibraryCount: Int,
     canUndo: Boolean,
     isScanning: Boolean,
@@ -256,7 +256,6 @@ fun SnapCleanSection(
 
                                 SnapCleanCardSurface(
                                     item = item,
-                                    isDuplicate = item.uri in duplicateUris,
                                     showLabels = false,
                                     keepAlpha = 0f,
                                     clearAlpha = 0f,
@@ -276,7 +275,6 @@ fun SnapCleanSection(
                             } else {
                                 SnapCleanCardSurface(
                                     item = item,
-                                    isDuplicate = item.uri in duplicateUris,
                                     showLabels = true,
                                     keepAlpha = keepBadgeAlpha,
                                     clearAlpha = clearBadgeAlpha,
@@ -522,28 +520,55 @@ fun SnapCleanSection(
                             style = MaterialTheme.typography.bodySmall,
                             color = StitchColors.OnSurfaceVariant
                         )
+                        Spacer(Modifier.height(4.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (canUndo) {
-                                OutlinedButton(onClick = onUndo, shape = CircleShape) {
-                                    Text("Undo")
+                                Surface(
+                                    shape = CircleShape,
+                                    color = StitchColors.SurfaceContainerLowest,
+                                    border = StitchColors.GhostBorder,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onUndo)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.Undo,
+                                            contentDescription = "Undo",
+                                            tint = StitchColors.OnSurface,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
-                            OutlinedButton(onClick = onResetReviewed, shape = CircleShape) {
-                                Text("Review again")
+                            OutlinedButton(
+                                onClick = onResetReviewed,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)
+                            ) {
+                                Text("Review again", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = onScanNow,
                                 enabled = !isScanning,
                                 shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = StitchColors.Primary,
                                     contentColor = StitchColors.OnPrimary
                                 )
                             ) {
-                                Text(if (isScanning) "Scanning…" else "Refresh")
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isScanning) "Scanning…" else "Refresh",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -556,7 +581,6 @@ fun SnapCleanSection(
 @Composable
 private fun SnapCleanCardSurface(
     item: ScreenshotEntity,
-    isDuplicate: Boolean,
     showLabels: Boolean,
     keepAlpha: Float,
     clearAlpha: Float,
@@ -571,8 +595,9 @@ private fun SnapCleanCardSurface(
     val imageRequest = remember(item.uri) {
         ImageRequest.Builder(context)
             .data(item.uri)
-            .size(720, 960)
-            .crossfade(160)
+            .size(540, 720)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .crossfade(140)
             .build()
     }
 
@@ -652,20 +677,6 @@ private fun SnapCleanCardSurface(
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        if (isDuplicate) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xD9D97706)
-                            ) {
-                                Text(
-                                    "Duplicate",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }
